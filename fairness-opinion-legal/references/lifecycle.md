@@ -20,7 +20,7 @@ ticker ─ fetch ─► company.json ─ terms ─► deal_terms.json ─ model 
 
 | file | schema | written by | key fields |
 |---|---|---|---|
-| `company.json` | `company/1` | fetch | `target` and each of `peers`: `name`, `ticker`, `cik`, `sic`, `annual[]` (target only: `fy`, `period_end`, `revenue`, `ebit`, `da`, `capex`, `nwc`, `interest`, `pretax`, `tax`, `net_income`, `sources`), `ltm.values`, `balance` (`cash`, `debt`, `nci`, `preferred`, `as_of`), `shares_out_mm`, `price` (`last`, `date`, `high_52w`, `low_52w`, `avg_30d`, `history_1y`, `beta_raw`); `market.risk_free`; `peer_basis`; `synthetic` for the fixture |
+| `company.json` | `company/1` | fetch | `target` and each of `peers`: `name`, `ticker`, `cik`, `sic`, `annual[]` (target only: `fy`, `period_end`, `revenue`, `ebit`, `da`, `capex`, `nwc`, `interest`, `pretax`, `tax`, `net_income`, `sources`), `ltm.values`, `balance` (`cash`, `debt`, `nci`, `preferred`, `as_of`), `shares_out_mm`, `price` (`last`, `date`, `high_52w`, `low_52w`, `avg_30d`, `history_1y`, `beta_raw`); `market.risk_free`, `market.long_rate`, `market.credit_yields` (`grid[]` of `rating`, `yield`, `date`, `series`); `peer_basis`; `synthetic` for the fixture |
 | `deal_terms.json` | `deal_terms/1` | terms | `target`, `ticker`, `advisor`, `addressee`, `buyer`, `buyer_type`, `consideration`, `unaffected_price`, `unaffected_date`, `offer_price`, `premium`, `opinion_date`, `regime`, `codename`, `hypothetical: true` |
 | `valuation.json` | `valuation/1` | model | `ranges` (`trading_range`, `premiums`, `comps`, `dcf_pgr`, `dcf_exit`, `lbo`, each `low`/`high` per share); `cells` (every output as `{value, cell}`, the cell being the workbook address it was read from); `errors`; `flags`; `assumption_basis` |
 | `model_check.json` | list | check | `{rule, cell, detail}` per finding; empty when the model passes |
@@ -60,6 +60,14 @@ Other conventions the builder applies (not machine-checked):
   "Beta source" on Assumptions picks one. On the richest EBITDA case the model also builds `cases/<case>+own_beta`, `+long_rf`
   (20-year Treasury, or the 30-year when FRED is unreachable), `+erp_high` (6.5%) and `+combined`, each one change from the base
   WACC, shown on the book page "Discount Rate: Judgment Calls".
+- **Cost of debt:** the market yield for the target's **implied rating**, not its book rate. LTM interest over debt is what the
+  existing debt costs after swaps and older coupons; a valuation needs the cost of new debt. No ratings are public in XBRL, so the
+  rating comes from S&P's anchor matrix at the bucket level: financial risk from total debt / credit EBITDA (steps 1.5x, 2x, 3x, 4x, 5x)
+  and business risk from scale (LTM revenue: satisfactory at $5bn and above, fair at $1bn-5bn, weak below), with EBITDA / interest
+  below 1.5x overriding to CCC. Credit EBITDA is management's Adjusted EBITDA less stock compensation where the earnings release gives
+  it (agencies treat SBC as a cost), else EBIT + D&A, so the rating does not change with the EBITDA case. The yield is the ICE BofA
+  index effective yield for that rating on the as-of date (FRED, `market.credit_yields`). The WACC tab shows the inputs, the rating,
+  the whole yield grid and the book rate. Without FRED the model falls back to the book rate. The `+lower_rating` case uses the next weaker bucket's yield.
 - **EBITDA judgment calls:** the base case is reported EBITDA (EBIT + D&A, stock-based compensation a cash cost). Where the data
   supports it, the model stage also builds each alternative as its own workbook under `lifecycle/cases/<case>/`: `ex_sbc` (SBC
   added back, for the target and every peer, as a bank's "not burdened by stock-based compensation" EBITDA) and `management`

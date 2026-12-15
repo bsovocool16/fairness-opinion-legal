@@ -83,6 +83,7 @@ CASES = {"reported": "Reported EBITDA (EBIT + D&A); stock-based compensation tre
 WACC_CASES = {"own_beta": "the target's own adjusted unlevered beta instead of the peer median",
               "long_rf": "a long-bond risk-free rate (20-year, or 30-year where the 20-year is not available) instead of the 10-year",
               "erp_high": "a 6.5% equity risk premium (the upper end of commonly used long-horizon estimates) instead of 5.5%",
+              "lower_rating": "a pre-tax cost of debt one rating bucket lower (the market yield for the next weaker rating)",
               "combined": "all three discount-rate changes together"}
 WACC_KEYS = ("own_beta", "long_rf", "erp_high")
 
@@ -96,7 +97,37 @@ def available_wacc_cases(co):
     if ((co["market"].get("long_rate") or {}).get("rate")): out.append("long_rf")
     out.append("erp_high")
     if len(out) > 1: out.append("combined")
+    cr = credit_rating(co)
+    if cr and cr["rating"] != "CCC": out.insert(-1 if "combined" in out else len(out), "lower_rating")
     return out
+
+# Implied rating, for the market cost of debt. No ratings data is public in XBRL, so the rating is read from two public facts
+# with S&P's corporate methodology anchor matrix (business risk x financial risk), at the bucket level (notches dropped):
+#   financial risk from debt / EBITDA: minimal < 1.5x, modest 1.5-2x, intermediate 2-3x, significant 3-4x, aggressive 4-5x, highly leveraged > 5x
+#   business risk from scale (LTM revenue): satisfactory at $5bn and above, fair at $1bn-5bn, weak below $1bn (a stand-in for a full business-risk review)
+# Interest coverage (EBITDA / interest) below 1.5x overrides to CCC. These are fixed rules, written before any held-out deal was scored.
+LEV_STEPS = (1.5, 2.0, 3.0, 4.0, 5.0)
+ANCHOR = {"satisfactory": ("A", "BBB", "BBB", "BBB", "BB", "B"), "fair": ("BBB", "BBB", "BB", "BB", "BB", "B"), "weak": ("BB", "BB", "BB", "BB", "B", "B")}
+RATING_ORDER = ("AA", "A", "BBB", "BB", "B", "CCC")
+
+def credit_rating(co):
+    """The target's implied rating and the market yield for it. Credit EBITDA follows the agencies: management's adjusted
+    EBITDA where the earnings release gives it, less stock-based compensation (which S&P and Moody's treat as a cost); otherwise EBIT + D&A."""
+    grid = {g["rating"]: g for g in ((co["market"].get("credit_yields") or {}).get("grid") or [])}
+    if not grid: return None
+    t = co["target"]; LV = t["ltm"]["values"]; debt = (t["balance"].get("debt") or 0)
+    if debt <= 0: return None
+    adj = ((t.get("management") or {}).get("ltm_adj_ebitda") or {}).get("value")
+    if adj: ebitda, basis = adj - (LV.get("sbc") or 0), "management's LTM Adjusted EBITDA less LTM stock-based compensation"
+    elif LV.get("ebit") is not None: ebitda, basis = (LV.get("ebit") or 0) + (LV.get("da") or 0), "LTM EBIT + D&A"
+    else: return None
+    rev = LV.get("revenue") or 0; biz = "satisfactory" if rev >= 5000 else "fair" if rev >= 1000 else "weak"
+    lev = debt / ebitda if ebitda > 0 else float("inf"); cov = ebitda / LV["interest"] if LV.get("interest") else None
+    rating = "CCC" if ebitda <= 0 or (cov is not None and cov < 1.5) else ANCHOR[biz][sum(lev >= x for x in LEV_STEPS)]
+    if rating not in grid: return None
+    lower = RATING_ORDER[min(RATING_ORDER.index(rating) + 1, len(RATING_ORDER) - 1)]
+    return {"rating": rating, "yield": grid[rating]["yield"], "lower": lower, "lower_yield": (grid.get(lower) or {}).get("yield"), "date": grid[rating]["date"], "series": grid[rating]["series"],
+            "ebitda": ebitda, "ebitda_basis": basis, "lev": lev, "cov": cov, "biz": biz, "revenue": rev, "grid": [grid[k] for k in RATING_ORDER if k in grid]}
 
 def available_cases(co):
     t = co["target"]; out = ["reported"]
@@ -150,10 +181,19 @@ def defaults(co, terms, case="reported"):
     lr = co["market"].get("long_rate") or {}
     if "long_rf" in w and lr.get("rate"): rf, rf_src = lr["rate"], lr
     ltm = t["ltm"]["values"]; debt = t["balance"]["debt"] or 0
-    kd = clamp((ltm.get("interest") or 0) / debt, rf + 0.005, 0.12) if debt > 0 and ltm.get("interest") else rf + 0.0175
+    kd_book = clamp((ltm.get("interest") or 0) / debt, rf + 0.005, 0.12) if debt > 0 and ltm.get("interest") else rf + 0.0175
+    cr = credit_rating(co)
+    if cr and "lower_rating" in w and cr.get("lower_yield"):
+        kd = cr["lower_yield"]; kd_basis = (f"{cr['lower']} market yield, one bucket below the implied {cr['rating']} rating (judgment case): ICE BofA {cr['lower']} effective yield on {cr['date']} (FRED)")
+    elif cr:
+        kd = cr["yield"]; kd_basis = (f"market yield for the implied {cr['rating']} rating: ICE BofA {cr['rating']} effective yield on {cr['date']} (FRED {cr['series']}); "
+                                      f"rating from debt / credit EBITDA {cr['lev']:.1f}x and {cr['biz']} business risk (LTM revenue ${cr['revenue']:,.0f}mm), S&P anchor matrix; "
+                                      f"credit EBITDA is {cr['ebitda_basis']}; LTM interest / debt {(ltm.get('interest') or 0) / debt:.1%} shown for reference on the WACC tab")
+    else:
+        kd = kd_book; kd_basis = "LTM interest expense / total debt (bounded rf + 0.5% to 12%); no market yields by rating were available"
     return {"growth": growth, "margin": [margin] * N_PROJ, "da": [da] * N_PROJ, "capex": [capex] * N_PROJ, "nwc": [nwc] * N_PROJ, "tax": [0.25] * N_PROJ,
             "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0,
-            "beta_src": 2 if "own_beta" in w else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": r2(kd, 0.0025), "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
+            "beta_src": 2 if "own_beta" in w else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": round(kd, 4), "credit": cr, "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
             "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(med, 0.5), "exit_step": 1.0, "midyear": 1,
             "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0, "prem_lo": 0.25, "prem_hi": 0.45,
             "lbo_lev": 5.0, "lbo_rate": r2(rf + 0.04, 0.0025), "lbo_exit": r2(med, 0.5), "irr_lo": 0.20, "irr_hi": 0.25, "lbo_fees": 0.02, "hold": N_PROJ,
@@ -167,7 +207,7 @@ def defaults(co, terms, case="reported"):
                       "erp": ("upper end of commonly used long-horizon estimates (about 5% to 6.5%), judgment input" if "erp_high" in w else "long-horizon equity risk premium, judgment input"),
                       "beta_src": "1 = peer median adjusted unlevered beta; 2 = the target's own (both on the WACC tab)",
                       "debt_beta": "debt beta for a high-yield issuer, used when unlevering and relevering; judgment input",
-                      "hy_lev": "debt / LTM EBITDA above which a company is treated as a high-yield issuer (no ratings data); judgment input", "kd": "LTM interest expense / total debt (bounded rf + 0.5% to 12%)", "dcap": "peer median debt / total capitalization, rounded to 5%",
+                      "hy_lev": "debt / LTM EBITDA above which a company is treated as a high-yield issuer (no ratings data); judgment input", "kd": kd_basis, "dcap": "peer median debt / total capitalization, rounded to 5%",
                       "prem": "illustrative control-premium range, judgment input; replace with a premiums-paid study for the sector", "lbo": "judgment inputs typical of a sponsor financing"}}
 
 def build(co, terms, out, case="reported", fname="model.xlsx"):
@@ -424,6 +464,21 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     a_kd = wl("Pre-tax cost of debt", f"={reg['kd']}", "pct"); a_kdat = wl("After-tax cost of debt", f"={a_kd}*(1-{reg['tax_m']})", "pct", "kd_at")
     wc.total(r, 4, 4)
     wl("WACC", f"=(1-{a_dc})*{a_ke}+{a_dc}*{a_kdat}", "pct", "wacc", bold=True)
+    # how the pre-tax cost of debt was chosen: the implied rating, the market yields by rating, and the book rate beside them
+    cr = D.get("credit"); r += 1
+    wc.header(r, 2, 4, "Cost of debt: implied rating and market yields (reference)"); r += 1
+    if cr:
+        a_ce = wl("Credit EBITDA", round(cr["ebitda"], 3), "mm", note=cr["ebitda_basis"] + " (rating agencies treat stock compensation as a cost)")
+        wl("Total debt / credit EBITDA", f"=IFERROR({reg['debt']}/{a_ce},\"\")", "x", "credit_lev")
+        wl("Credit EBITDA / LTM interest expense", f"=IFERROR({a_ce}/Historicals!{L(C_LTM)}{hrows['interest']},\"\")", "x", "credit_cov", note="below 1.5x implies CCC")
+        wc.label(r, "Business risk (from scale)", indent=1); wc.ws.cell(row=r, column=4, value=cr["biz"]).alignment = Alignment(horizontal="right")
+        wc.ws.cell(row=r, column=5, value=f"LTM revenue ${cr['revenue']:,.0f}mm: satisfactory at $5bn and above, fair at $1bn-5bn, weak below $1bn").font = Font(italic=True, size=9, color=GREY); r += 1
+        wc.label(r, "Implied rating", indent=1, bold=True); wc.ws.cell(row=r, column=4, value=cr["rating"]).alignment = Alignment(horizontal="right")
+        wc.ws.cell(row=r, column=5, value="S&P anchor matrix (business x financial risk), at the bucket level; debt / EBITDA steps 1.5x, 2x, 3x, 4x, 5x").font = Font(italic=True, size=9, color=GREY); r += 1
+        for g_ in cr["grid"]:
+            wl(f"ICE BofA {g_['rating']} effective yield", g_["yield"], "pct", note=f"FRED {g_['series']}, {g_['date']}" + ("  <- implied rating" if g_["rating"] == cr["rating"] else ""))
+    wl("LTM interest expense / total debt (book rate)", f"=IFERROR(Historicals!{L(C_LTM)}{hrows['interest']}/{reg['debt']},\"\")", "pct", "kd_book",
+       note="what the existing debt costs after hedges and older coupons; a valuation uses the cost of new debt")
     wc.ws.freeze_panes = "C5"
 
     # ---------------- DCF ----------------
@@ -691,7 +746,7 @@ def evaluate(model, reg, co, D, out, log=print):
     for f in flags: log(f"flag: {f}")
     return doc
 
-CASE_CELLS = ("beta_u", "beta_l", "ke", "rf", "erp", "kd", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
+CASE_CELLS = ("beta_u", "beta_l", "ke", "rf", "erp", "kd", "kd_book", "credit_lev", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
 def case_summary(doc, case):
     return {"label": case_label(case), "ranges": doc["ranges"], "flags": doc["flags"], "errors": doc["errors"], "model": doc["model"], "model_values": doc["model_values"],
             "cells": {k: doc["cells"][k] for k in CASE_CELLS if k in doc["cells"]}}
