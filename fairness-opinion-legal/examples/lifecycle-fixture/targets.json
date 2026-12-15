@@ -1,0 +1,32 @@
+[
+ {
+  "firm": "Invented Securities",
+  "date": "2026-11-02",
+  "target": 44.0,
+  "source": "SYNTHETIC test fixture"
+ },
+ {
+  "firm": "Example Capital Markets",
+  "date": "2026-10-20",
+  "target": 40.0,
+  "source": "SYNTHETIC test fixture"
+ },
+ {
+  "firm": "Hypothetical Research LLC",
+  "date": "2026-09-30",
+  "target": 47.0,
+  "source": "SYNTHETIC test fixture"
+ },
+ {
+  "firm": "Example Capital Markets",
+  "date": "2026-06-01",
+  "target": 38.0,
+  "source": "SYNTHETIC: superseded by the later target"
+ },
+ {
+  "firm": "Late Research",
+  "date": "2026-12-01",
+  "target": 60.0,
+  "source": "SYNTHETIC: after the cutoff, must be dropped"
+ }
+]

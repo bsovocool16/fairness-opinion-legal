@@ -6,7 +6,8 @@
 
 Every number on a slide is read from valuation.json, which build_model.py read back from the recalculated workbook, so the
 book cannot disagree with the model. Slide titles use the names the board-book classifier (scripts/analyses.py DECK_RX)
-recognizes, and the book avoids naming analyses it does not contain (no precedent transactions, no analyst price targets).
+recognizes, and the book names an analysis only when the model built it: selected precedent transactions when EDGAR (or the user)
+supplied deals, analyst price targets only when the user supplied them, the future share price when there is a price history.
 The PDF goes through LibreOffice and keeps a text layer, so intake needs no OCR.
 
 House styles. The look of the book (page size, type, palette, title and footer treatment, table and football-field conventions,
@@ -296,13 +297,17 @@ def build_pages(d, co, terms, val, date):
                 ("Selected Public Companies Analysis", "comps", f"{mult(g('comps_lo'))}–{mult(g('comps_hi'))} EV / LTM EBITDA"),
                 ("Leveraged Buyout Analysis", "lbo", f"{pct(g('irr_lo'), 0)}–{pct(g('irr_hi'), 0)} target IRR; {mult(g('lbo_lev'))} leverage; {mult(g('lbo_exit'))} exit"),
                 ("Premiums Paid Analysis (illustrative)", "premiums", f"{pct(g('prem_lo'), 0)}–{pct(g('prem_hi'), 0)} premium to unaffected price")]
+        if "precedents" in R: core.insert(3, ("Selected Precedent Transactions Analysis", "precedents", f"{mult(g('prec_lo'))}–{mult(g('prec_hi'))} transaction value / LTM EBITDA"))
         ref = [("52-Week Trading Range (for reference only)", "trading_range", "52-week low and high closing prices")]
+        if "future_price" in R: ref.append(("Illustrative Future Share Price (for reference only)", "future_price", f"{mult(g('fp_mult_lo'))}–{mult(g('fp_mult_hi'))} EV / NTM EBITDA; discounted at {pct(g('fp_ke'))} cost of equity"))
+        if "targets" in R: ref.append(("Analyst Price Targets (for reference only)", "targets", f"{int(g('tgt_n'))} research analyst price targets, undiscounted"))
         tiers = ff.get("label_tiers", 1) == 2
         if tiers:                               # two-tier labels: a method group on the left, the specific analysis beside it
             short = {"dcf_pgr": "Perpetuity growth", "dcf_exit": "Exit multiple", "comps": "Selected public companies", "lbo": "Illustrative LBO",
-                     "premiums": "Premiums paid (illustrative)", "trading_range": "52-week trading range"}
+                     "premiums": "Premiums paid (illustrative)", "trading_range": "52-week trading range", "precedents": "Selected precedent transactions",
+                     "future_price": "Future share price (PV)", "targets": "Analyst price targets"}
             grp = {"dcf_pgr": "Discounted Cash Flow", "dcf_exit": "Discounted Cash Flow", "comps": "Trading Multiples", "lbo": "Ability to Pay",
-                   "premiums": "Premiums Paid", "trading_range": "For Reference Only"}
+                   "premiums": "Premiums Paid", "trading_range": "For Reference Only", "precedents": "Transaction Multiples", "future_price": "For Reference Only", "targets": "For Reference Only"}
             core = [(short[k], k, bs) for _, k, bs in core]; ref = [(short[k], k, bs) for _, k, bs in ref]
         groups = [(ref, True), (core, False)] if ff["reference_position"] == "top" else [(core, False), (ref, True)]
         items = [(it, isref) for grp_, isref in groups for it in grp_]
@@ -386,7 +391,7 @@ def build_pages(d, co, terms, val, date):
             w_ = 0.075 * len(txt) + 0.1; bh_ = min(rowh, 0.24)
             tb = d.text(s, x_ - w_ - 0.04 if left else x_ + 0.04, y_ + (rowh - bh_) / 2, w_, bh_, txt, 10, ff["value_bold"], vcol, PP_ALIGN.RIGHT if left else PP_ALIGN.LEFT, anchor=MSO_ANCHOR.MIDDLE)
             tf = tb.text_frame; tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0; tf.word_wrap = False; tb.fill.solid(); tb.fill.fore_color.rgb = rgb(WHITE)
-        d.notes(s, ["The 52-week trading range is presented for reference only and is not a valuation methodology. Premiums paid range is illustrative.",
+        d.notes(s, ["The 52-week trading range" + (", the illustrative future share price" if "future_price" in R else "") + (" and analyst price targets" if "targets" in R else "") + " are presented for reference only and are not valuation methodologies. Premiums paid range is illustrative.",
                     "Implied values per share are rounded to the nearest $0.01 and are based on the illustrative projections and the assumptions in the valuation model."], 6.25)
 
     def p_trading():
@@ -499,6 +504,42 @@ def build_pages(d, co, terms, val, date):
                     ["Implied value per share", money(R["premiums"]["low"]), money(R["premiums"]["high"])], ["Offer price premium to unaffected price", pct(g("prem_unaff")), ""]], 0.5, 1.6, 8.0, [3, 1.5, 1.5], 12, bold_rows=(3,), shade_rows=(3,), rowh=0.45)
         d.notes(s, [f"The premium range is an illustrative judgment input ({b['prem']}). A full analysis would apply premiums observed in comparable acquisitions of U.S. public companies."], 4.3, 10)
 
+    def p_precedents():
+        s = d.slide("Selected Precedent Transactions Analysis", "precedents", f"Transaction value / LTM EBITDA; {len(val.get('precedents') or [])} transactions")
+        rows = [["Announced", "Target", "Acquirer", "Transaction value ($mm)", "TV / LTM EBITDA"]]
+        for r_ in g("prec_table"):
+            ann = r_[0]; ann = ann.strftime("%m/%y") if hasattr(ann, "strftime") else str(ann)[5:7] + "/" + str(ann)[2:4]
+            rows.append([ann, r_[1], r_[2] or "–", mmf(r_[9], 0), mult(r_[17])])
+        st_ = dict(zip(["Maximum", "75th percentile", "Median", "Mean", "25th percentile", "Minimum"], g("prec_stats")))
+        base = len(rows); rows += [["", lab, "", "", mult(st_[lab][16])] for lab in ("75th percentile", "Median", "25th percentile")]
+        sr = tuple(range(base, base + 3))
+        d.table(s, rows, 0.5, 1.5, 8.8, [1.1, 3.0, 2.6, 1.6, 1.4], 9, bold_rows=sr, shade_rows=sr, rowh=min(0.3, 4.2 / max(len(rows), 1)))
+        d.table(s, [["Implied value per share", ""], ["Selected TV / LTM EBITDA", f"{mult(g('prec_lo'))} – {mult(g('prec_hi'))}"], [f"{t['ticker']} LTM EBITDA ($mm)", mmf(g("h_ebitda_ltm"))],
+                    ["Implied value per share", f"{money(R['precedents']['low'])} – {money(R['precedents']['high'])}"], ["Offer price", money(offer)]], 9.6, 1.5, 3.3, [2.2, 1.6], 10, bold_rows=(3,), rowh=0.4)
+        d.notes(s, [f"Transactions: {val.get('precedent_basis') or ''}.",
+                    "Transaction value = consideration per share × shares outstanding, plus debt, noncontrolling interests and preferred, less cash, from the target's last balance sheet filed before announcement. LTM EBITDA from the target's SEC filings before announcement, with impairment and restructuring charges added back; it is not the adjusted EBITDA each acquirer saw. No transaction is identical to the proposed transaction."], 6.0, 8)
+
+    def p_future():
+        s = d.slide("Illustrative Future Share Price Analysis", "future_price", "Present value of the implied future share price (for reference only)")
+        gr_ = g("fp_grid"); yrs_ = [f"FYE {str(x)[:10]}" for x in gr_[0]]
+        rows = [[""] + yrs_, ["NTM EBITDA ($mm)"] + [mmf(x) for x in gr_[2]],
+                [f"Future value per share at {mult(g('fp_mult_lo'))}"] + [money(x) for x in gr_[6]], [f"Future value per share at {mult(g('fp_mult_hi'))}"] + [money(x) for x in gr_[9]],
+                [f"Present value at {mult(g('fp_mult_lo'))}"] + [money(x) for x in gr_[7]], [f"Present value at {mult(g('fp_mult_hi'))}"] + [money(x) for x in gr_[10]]]
+        d.table(s, rows, 0.5, 1.6, 8.4, [3.2] + [1.7] * len(yrs_), 10, bold_rows=(4, 5), shade_rows=(4, 5), rowh=0.38)
+        d.table(s, [["Assumptions", ""], ["EV / NTM EBITDA at the unaffected price", mult(g("fp_mult_now"))], ["EV / NTM EBITDA at the one-year median price", mult(g("fp_mult_med"))],
+                    ["Discount rate (cost of equity)", pct(g("fp_ke"))], ["Implied present value per share", f"{money(R['future_price']['low'])} – {money(R['future_price']['high'])}"], ["Offer price", money(offer)]],
+                9.3, 1.6, 3.6, [2.4, 1.2], 10, bold_rows=(4,), rowh=0.4)
+        d.notes(s, ["Future enterprise value = the multiple × NTM EBITDA from the illustrative projections at each fiscal year end; less net debt rolled forward with levered free cash flow; divided by current shares; discounted to the valuation date at the cost of equity.",
+                    "The one-year median multiple uses today's NTM EBITDA over the past year's median enterprise value (no historical consensus estimates in public data). Presented for reference only."], 5.0, 9)
+
+    def p_targets():
+        s = d.slide("Analyst Price Targets", "targets", "Research analyst price targets for the Company's common stock (for reference only)")
+        rows = [["Firm", "Date", "Price target"]] + [[r_[0], str(r_[1])[:10], money(r_[2])] for r_ in g("tgt_table")]
+        rows += [["High", "", money(g("tgt_high"))], ["Median", "", money(g("tgt_median"))], ["Low", "", money(g("tgt_low"))]]
+        n_ = len(rows); d.table(s, rows, 0.5, 1.5, 7.5, [3.5, 1.8, 1.6], 10, bold_rows=(n_ - 3, n_ - 2, n_ - 1), shade_rows=(n_ - 2,), rowh=min(0.32, 4.3 / n_))
+        d.table(s, [["", ""], ["Unaffected price", money(g("px_unaff"))], ["Offer price", money(offer)], ["Offer premium to median target", pct(offer / g("tgt_median") - 1)]], 8.6, 1.5, 4.2, [2.6, 1.6], 11, rowh=0.4)
+        d.notes(s, [val.get("targets_basis") or "", "Price targets reflect each analyst's estimate of the share price in about twelve months; they are not discounted, are not valuation analyses and are presented for reference only."], 6.0, 9)
+
     def p_wacc():
         s = d.slide("Appendix: Weighted Average Cost of Capital Analysis", "wacc", "Capital asset pricing model with peer betas unlevered and relevered at the target capital structure")
         rows = [["Component", "Value"], ["Risk-free rate", pct(g("rf"), 2)], ["Equity risk premium", pct(g("erp"))], ["Size premium", pct(g("size"))],
@@ -524,9 +565,11 @@ def build_pages(d, co, terms, val, date):
                 [f"{t['name']} EV / LTM EBITDA at the unaffected price"] + [mult(cv(k, "tgt_ev_ltm_ebitda_unaff")) for k in ks],
                 ["Selected EV / LTM EBITDA multiples"] + [f"{mult(cv(k, 'comps_lo'))}–{mult(cv(k, 'comps_hi'))}" for k in ks], ["WACC (midpoint)"] + [pct(cv(k, "wacc")) for k in ks],
                 ["Selected Public Companies Analysis"] + [crng(ecases, k, "comps") for k in ks], ["Discounted Cash Flow Analysis — perpetuity growth"] + [crng(ecases, k, "dcf_pgr") for k in ks],
-                ["Discounted Cash Flow Analysis — exit multiple"] + [crng(ecases, k, "dcf_exit") for k in ks], ["Leveraged Buyout Analysis"] + [crng(ecases, k, "lbo") for k in ks],
-                ["Offer price per share"] + [money(offer)] * len(ks)]
-        d.table(s, rows, 0.5, 1.6, 12.3, [5] + [3] * len(ks), 11, bold_rows=(len(rows) - 1,), rowh=0.38)
+                ["Discounted Cash Flow Analysis — exit multiple"] + [crng(ecases, k, "dcf_exit") for k in ks], ["Leveraged Buyout Analysis"] + [crng(ecases, k, "lbo") for k in ks]]
+        for a_, lab_ in (("precedents", "Selected Precedent Transactions Analysis"), ("future_price", "Illustrative Future Share Price (for reference only)")):
+            if all(a_ in ecases[k]["ranges"] for k in ks): rows.insert(-1 if a_ == "future_price" else 6, [lab_] + [crng(ecases, k, a_) for k in ks])
+        rows.append(["Offer price per share"] + [money(offer)] * len(ks))
+        d.table(s, rows, 0.5, 1.6, 12.3, [5] + [3] * len(ks), 11, bold_rows=(len(rows) - 1,), rowh=0.38 if len(rows) <= 10 else 0.33)
         d.notes(s, [ecases[k]["label"] + "." for k in ks] + ["Trading range and premiums do not depend on the EBITDA definition. Each column is a separate model workbook (cases/<case>/model.xlsx)."], 5.55)
 
     def p_wacc_cases():
@@ -545,7 +588,8 @@ def build_pages(d, co, terms, val, date):
 
     judgment = ([p_ebitda_cases] if len(ecases) > 1 else []) + ([p_wacc_cases] if wks else [])
     return [("Transaction Overview", [p_overview, p_trading, p_projections]),
-            ("Financial Analysis", [p_summary] + judgment + [p_comps, p_dcf, p_sens, p_lbo, p_prem]),
+            ("Financial Analysis", [p_summary] + judgment + [p_comps] + ([p_precedents] if "precedents" in R else []) + [p_dcf, p_sens, p_lbo, p_prem]
+                                   + ([p_future] if "future_price" in R else []) + ([p_targets] if "targets" in R else [])),
             ("Appendix", [p_wacc])]
 
 def run(company_json, terms_json, valuation_json, out, log=print, house_style="auto"):

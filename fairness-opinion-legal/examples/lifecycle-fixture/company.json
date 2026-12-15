@@ -1534,5 +1534,203 @@
    "source": "synthetic fixture"
   },
   "index": "synthetic"
- }
+ },
+ "precedents": [
+  {
+   "target": "Invented Fasteners Corp.",
+   "cik": 900000,
+   "acquirer": "Hypothetical Strategic Buyer, Inc.",
+   "announced": "2025-09-15",
+   "announced_basis": "synthetic",
+   "offer_price": 42.0,
+   "consideration": "cash",
+   "quote": "SYNTHETIC: the right to receive $42.00 in cash per share",
+   "source": {
+    "form": "DEFM14A",
+    "acc": "0000000000-00-000000",
+    "doc": "synthetic.htm",
+    "filed": "2025-09-15"
+   },
+   "shares_out_mm": 30.0,
+   "shares_source": {
+    "basis": "synthetic"
+   },
+   "balance": {
+    "as_of": "2025-09-15",
+    "cash": 50,
+    "debt": 300,
+    "nci": 0,
+    "preferred": 0
+   },
+   "ltm": {
+    "values": {
+     "revenue": 1500,
+     "ebit": 130,
+     "da": 20,
+     "sbc": 8.0,
+     "impairment": 10,
+     "restructuring": 0.0
+    },
+    "sources": {}
+   },
+   "sic": "5000"
+  },
+  {
+   "target": "Example Valve Holdings, Inc.",
+   "cik": 900001,
+   "acquirer": "Hypothetical Capital Partners LP",
+   "announced": "2024-05-02",
+   "announced_basis": "synthetic",
+   "offer_price": 28.5,
+   "consideration": "cash",
+   "quote": "SYNTHETIC: the right to receive $28.50 in cash per share",
+   "source": {
+    "form": "DEFM14A",
+    "acc": "0000000000-00-000001",
+    "doc": "synthetic.htm",
+    "filed": "2024-05-02"
+   },
+   "shares_out_mm": 55.0,
+   "shares_source": {
+    "basis": "synthetic"
+   },
+   "balance": {
+    "as_of": "2024-05-02",
+    "cash": 90,
+    "debt": 700,
+    "nci": 0,
+    "preferred": 0
+   },
+   "ltm": {
+    "values": {
+     "revenue": 2400,
+     "ebit": 190,
+     "da": 60,
+     "sbc": 8.0,
+     "impairment": 0,
+     "restructuring": 0.0
+    },
+    "sources": {}
+   },
+   "sic": "5000"
+  },
+  {
+   "target": "Sample Pump Company",
+   "cik": 900002,
+   "acquirer": "Illustrative Industries plc",
+   "announced": "2023-02-21",
+   "announced_basis": "synthetic",
+   "offer_price": 61.0,
+   "consideration": "cash",
+   "quote": "SYNTHETIC: the right to receive $61.00 in cash per share",
+   "source": {
+    "form": "DEFM14A",
+    "acc": "0000000000-00-000002",
+    "doc": "synthetic.htm",
+    "filed": "2023-02-21"
+   },
+   "shares_out_mm": 22.0,
+   "shares_source": {
+    "basis": "synthetic"
+   },
+   "balance": {
+    "as_of": "2023-02-21",
+    "cash": 40,
+    "debt": 250,
+    "nci": 0,
+    "preferred": 0
+   },
+   "ltm": {
+    "values": {
+     "revenue": 1300,
+     "ebit": 110,
+     "da": 25,
+     "sbc": 8.0,
+     "impairment": 15,
+     "restructuring": 0.0
+    },
+    "sources": {}
+   },
+   "sic": "5000"
+  },
+  {
+   "target": "Fictional Bearings Group, Inc.",
+   "cik": 900003,
+   "acquirer": "Hypothetical Strategic Buyer, Inc.",
+   "announced": "2021-10-11",
+   "announced_basis": "synthetic",
+   "offer_price": 18.0,
+   "consideration": "cash",
+   "quote": "SYNTHETIC: the right to receive $18.00 in cash per share",
+   "source": {
+    "form": "DEFM14A",
+    "acc": "0000000000-00-000003",
+    "doc": "synthetic.htm",
+    "filed": "2021-10-11"
+   },
+   "shares_out_mm": 80.0,
+   "shares_source": {
+    "basis": "synthetic"
+   },
+   "balance": {
+    "as_of": "2021-10-11",
+    "cash": 60,
+    "debt": 400,
+    "nci": 0,
+    "preferred": 0
+   },
+   "ltm": {
+    "values": {
+     "revenue": 1900,
+     "ebit": 150,
+     "da": 45,
+     "sbc": 8.0,
+     "impairment": 30,
+     "restructuring": 0.0
+    },
+    "sources": {}
+   },
+   "sic": "5000"
+  },
+  {
+   "target": "Model Gearworks Corp.",
+   "cik": 900004,
+   "acquirer": "Hypothetical Capital Partners LP",
+   "announced": "2019-06-03",
+   "announced_basis": "synthetic",
+   "offer_price": 33.0,
+   "consideration": "cash",
+   "quote": "SYNTHETIC: the right to receive $33.00 in cash per share",
+   "source": {
+    "form": "DEFM14A",
+    "acc": "0000000000-00-000004",
+    "doc": "synthetic.htm",
+    "filed": "2019-06-03"
+   },
+   "shares_out_mm": 25.0,
+   "shares_source": {
+    "basis": "synthetic"
+   },
+   "balance": {
+    "as_of": "2019-06-03",
+    "cash": 30,
+    "debt": 150,
+    "nci": 0,
+    "preferred": 0
+   },
+   "ltm": {
+    "values": {
+     "revenue": 900,
+     "ebit": 70,
+     "da": 20,
+     "sbc": 8.0,
+     "impairment": 0,
+     "restructuring": 0.0
+    },
+    "sources": {}
+   },
+   "sic": "5000"
+  }
+ ],
+ "precedent_basis": "SYNTHETIC: invented deals for the offline test fixture"
 }

@@ -350,7 +350,20 @@ def pick_peers(target, cands, mkt, as_of, max_peers, log):
         scored.append((abs(math.log(ratio)), t, p)); log(f"  candidate {t} {p['name'][:40]} revenue {ratio:.2f}x")
     scored.sort(key=lambda x: x[0]); return [p for _, _, p in scored[:max_peers]]
 
-def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None):
+def analyst_targets(path, as_of, window_days=120):
+    """Research analyst price targets from a JSON file the user supplies (no free public source has them): a list of
+    {firm, date, target, source}, or {"items": [...], "source": ...}. Only targets published on or before the cutoff, within
+    window_days of it, the latest per firm, are kept; each must say where it was published."""
+    raw = json.loads(Path(path).read_text()); items = raw["items"] if isinstance(raw, dict) else raw
+    lo = (datetime.date.fromisoformat(as_of) - datetime.timedelta(days=window_days)).isoformat(); latest = {}
+    for it in items:
+        if not it.get("source"): raise SystemExit(f"--targets: {it.get('firm')} {it.get('date')} gives no source")
+        if lo <= it["date"] <= as_of and (it["firm"] not in latest or it["date"] > latest[it["firm"]]["date"]): latest[it["firm"]] = it
+    kept = sorted(latest.values(), key=lambda x: x["date"])
+    return {"items": kept, "window": [lo, as_of], "dropped": len(items) - len(kept),
+            "basis": f"{len(kept)} price targets published {kept[0]['date'] if kept else lo} to {kept[-1]['date'] if kept else as_of} (latest per firm, {window_days} days to {as_of}), from {path if not isinstance(raw, dict) else raw.get('source', path)}."}
+
+def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None, precedents=True, precedent_file=None, targets_file=None, precedent_years=10):
     as_of = as_of or datetime.date.today().isoformat(); ticker = ticker.upper()
     tmap = ticker_map()
     if cik: cik = int(cik)
@@ -380,8 +393,21 @@ def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None):
             basis = f"SIC industry group {str(tgt['sic'])[:3]}x (own code {tgt['sic']} {tgt['sic_description']} had fewer than three), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
     doc = {"schema": SCHEMAS["company"], "as_of": as_of, "units": "$ in millions, shares in millions, per-share in $", "target": tgt,
            "peers": chosen, "peer_basis": basis, "market": {"risk_free": risk_free(as_of), "long_rate": long_rate(as_of), "credit_yields": credit_yields(as_of), "index": "S&P 500 (^GSPC)"}}
+    deals, pbasis = [], None
+    if precedents:
+        import precedent_deals
+        B = tgt["balance"]; ev = (tgt.get("price") or {}).get("last", 0) * (tgt.get("shares_out_mm") or 0) + B["debt"] - B["cash"] + (B.get("nci") or 0)
+        try: deals, pbasis = precedent_deals.find(tgt, chosen, as_of, precedent_years, min_ev=0.1 * ev if ev > 0 else None, log=log)
+        except Exception as e: log(f"precedent search failed ({type(e).__name__}: {e}); no precedent transactions analysis")
+    if precedent_file:
+        import precedent_deals
+        named = precedent_deals.manual(precedent_file, as_of); deals = named + [d for d in deals if d["cik"] not in {x.get("cik") for x in named}]
+        pbasis = (pbasis + "; plus " if pbasis else "") + f"{len(named)} deal(s) named by the user ({precedent_file})"
+    doc["precedents"] = deals; doc["precedent_basis"] = pbasis
+    if targets_file: doc["analyst_targets"] = analyst_targets(targets_file, as_of); log(f"analyst targets: {doc['analyst_targets']['basis']}")
     p = save(doc, Path(out) / "company.json"); log(f"wrote {p} ({len(chosen)} peers)"); return doc
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("ticker"); ap.add_argument("out"); ap.add_argument("--peers", default=None); ap.add_argument("--max-peers", type=int, default=6); ap.add_argument("--as-of", default=None); ap.add_argument("--cik", default=None)
-    a = ap.parse_args(); run(a.ticker, a.out, a.peers.split(",") if a.peers else None, a.max_peers, a.as_of, cik=a.cik)
+    ap.add_argument("--no-precedents", action="store_true"); ap.add_argument("--precedent-deals"); ap.add_argument("--targets")
+    a = ap.parse_args(); run(a.ticker, a.out, a.peers.split(",") if a.peers else None, a.max_peers, a.as_of, cik=a.cik, precedents=not a.no_precedents, precedent_file=a.precedent_deals, targets_file=a.targets)

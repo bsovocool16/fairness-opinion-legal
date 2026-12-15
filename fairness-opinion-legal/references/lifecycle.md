@@ -115,7 +115,25 @@ To add a bank: copy a profile, set `match` to words from the advisor's legal nam
 ## Limits, stated in the outputs
 
 - Projections are derived from reported history, not management's; they are labeled illustrative on the model, the book and in the letter's review list.
-- No precedent transactions analysis or analyst price targets (no free public source). The book never mentions either, so the classifier does not report them.
+- **Selected precedent transactions** come from EDGAR (`precedent_deals.py`): the merger proxies (DEFM14A/C) and Schedule 14D-9s
+  filed in the last ten years, before the cutoff, by companies in the target's and the peers' SIC codes (widened to the three-digit
+  groups when fewer than three deals qualify); the consideration per share is read from the filing (a stock or mixed deal only
+  where the filing states its implied value), the announcement date from the merger agreement's date, and the target's LTM
+  figures, balance sheet and shares from XBRL as filed before announcement. Deals below 10% of the target's enterprise value are
+  dropped. LTM EBITDA adds back impairment and restructuring charges (largest tag in each group, LTM even when the charge is new
+  this year) and, outside the reported case, SBC; it is still GAAP-derived, not the adjusted EBITDA the acquirer saw, so
+  distressed targets show high multiples. Asset and private deals leave no filing: add them with `--precedent-deals deals.json`.
+  `--no-precedents` skips the search. The model's Precedents tab is an input tab; the selected range is the 25th-75th percentile.
+- **Analyst price targets** have no free public feed (Yahoo's analyst modules need a session cookie this pipeline does not use),
+  so they come only from `--targets targets.json`: a list of `{firm, date, target, source}`. Targets dated after the cutoff or
+  more than 120 days before it are dropped, and only the latest per firm is kept. Without the file the book names no targets.
+  Shown undiscounted, for reference only, on the Research tab and the football field.
+- **Illustrative future share price** (FuturePrice tab, reference only): EV / NTM EBITDA multiples from the target's own
+  multiple at the unaffected price and at its one-year median closing price (the same NTM EBITDA; historical consensus is not
+  public), applied to NTM EBITDA at each of the next three fiscal year ends, less net debt rolled forward with levered free cash
+  flow, per current share, discounted to the valuation date at the cost of equity. The range is the low and high across the six.
+- The letter counts precedents among the core analyses for its "below most ranges" test; trading range, future price and targets
+  are reference items and do not count.
 - Shares are basic shares from the latest 10-Q/10-K cover page, not fully diluted; when the XBRL company facts carry no single cover count (more than one share class), the latest diluted weighted average.
 - Peers come from the target's SIC code (widened to the three-digit industry group when fewer than three qualify). SIC codes are coarse: the model flags a target that trades outside its peers' interquartile range, a set of fewer than three, and comps or DCF midpoints more than 30% from the market price.
 - The premiums paid range is a judgment input, not a premiums study.
