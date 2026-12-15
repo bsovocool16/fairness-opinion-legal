@@ -5,13 +5,13 @@ import sys, json, shutil, subprocess, copy
 from pathlib import Path
 import pytest
 ROOT = Path(__file__).resolve().parents[2]; PLUGIN = ROOT / "fairness-opinion-legal"; LC = PLUGIN / "scripts" / "lifecycle"
-FIXTURE = PLUGIN / "examples" / "lifecycle-fixture" / "company.json"
+FIXTURE = PLUGIN / "examples" / "lifecycle-fixture" / "company.json"; TARGETS = PLUGIN / "examples" / "lifecycle-fixture" / "targets.json"
 sys.path.insert(0, str(LC))
 _lo = bool(shutil.which("soffice") or shutil.which("libreoffice")) or Path("/Applications/LibreOffice.app/Contents/MacOS/soffice").exists()
 needs_lo = pytest.mark.skipif(not _lo, reason="LibreOffice needed to recalculate the model")
 
 def chain(deal, *extra):
-    return subprocess.run([sys.executable, str(LC / "ticker_to_proxy.py"), "run", "EXMP", str(deal), "--advisor", "Evercore Group L.L.C.", "--fixture", str(FIXTURE), "--opinion-date", "2026-11-20", *extra],
+    return subprocess.run([sys.executable, str(LC / "ticker_to_proxy.py"), "run", "EXMP", str(deal), "--advisor", "Evercore Group L.L.C.", "--fixture", str(FIXTURE), "--targets", str(TARGETS), "--opinion-date", "2026-11-20", *extra],
                           capture_output=True, text=True, timeout=600)
 
 @pytest.fixture(scope="module")
@@ -40,7 +40,7 @@ def test_model_conventions_and_values(deal):
 @needs_lo
 def test_book_numbers_match_model(deal):
     v = json.load(open(deal / "lifecycle" / "valuation.json")); text = (deal / "inputs" / "book.txt").read_text()
-    for k in ("comps", "dcf_pgr", "dcf_exit", "lbo"):
+    for k in ("comps", "precedents", "dcf_pgr", "dcf_exit", "lbo", "future_price", "targets"):
         for end in ("low", "high"): assert f"${v['ranges'][k][end]:,.2f}" in text, (k, end)
 
 @needs_lo
@@ -49,7 +49,9 @@ def test_handoff_matches_pipeline_intake(deal):
     for key in ("advisor", "addressee", "opinion_date", "target", "ticker", "buyer", "buyer_type", "consideration", "offer_price", "regime"): assert f.get(key) not in (None, ""), key
     da = json.load(open(deal / "deck_analyses.json"))["deck_analyses"]
     assert {"dcf", "comps", "lbo", "premiums"} <= {k for k, s in da.items() if s == "core"}
-    assert "precedents" not in da and "targets" not in da      # the book must not claim analyses it does not contain
+    assert {"precedents", "future_price", "targets"} <= set(da)
+    letter = (deal / "inputs" / "opinion_letter.txt").read_text()
+    assert "selected precedent transactions analysis" in letter and "research analyst price targets" in letter
     assert (deal / "inputs" / "opinion_letter.txt").read_text().count("fair, from a financial point of view") == 1
 
 @needs_lo
@@ -145,3 +147,37 @@ def test_every_house_style_hands_off(deal, tmp_path, style):
     assert all("ILLUSTRATIVE" in p for p in pages), style
     flat = " ".join(text.split()); assert "Disclaimer" in flat and "Not prepared, reviewed or endorsed" in flat
     if style != "default": assert "no affiliation with or endorsement by" in " ".join(text.split())
+
+
+@needs_lo
+def test_new_analyses_in_model(deal):
+    v = json.load(open(deal / "lifecycle" / "valuation.json")); c = v["cells"]
+    assert set(v["reference"]) == {"trading_range", "future_price", "targets"}
+    assert c["tgt_n"]["value"] == 3 and c["tgt_high"]["value"] == 47.0 and c["tgt_low"]["value"] == 40.0     # after-cutoff and superseded targets dropped
+    assert c["fp_mult_lo"]["value"] <= c["fp_mult_hi"]["value"] and abs(c["fp_ke"]["value"] - c["ke"]["value"]) < 1e-9
+    assert len(c["prec_table"]["value"]) == 5 and c["prec_lo"]["value"] < c["prec_hi"]["value"]
+    L = json.load(open(deal / "lifecycle" / "letter.json"))
+    assert "precedents" in [r["analysis"] for r in L["offer_vs_ranges"]] and "targets" not in [r["analysis"] for r in L["offer_vs_ranges"]]
+
+@needs_lo
+def test_book_without_optional_inputs(tmp_path):
+    co = json.load(open(FIXTURE)); co.pop("precedents"); p = tmp_path / "co.json"; json.dump(co, open(p, "w"))
+    r = subprocess.run([sys.executable, str(LC / "ticker_to_proxy.py"), "run", "EXMP", str(tmp_path / "d"), "--advisor", "Evercore Group L.L.C.", "--fixture", str(p), "--opinion-date", "2026-11-20"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+    da = json.load(open(tmp_path / "d" / "deck_analyses.json"))["deck_analyses"]
+    assert "precedents" not in da and "targets" not in da      # the book must not claim analyses it does not contain
+
+def test_precedent_consideration_parse():
+    import precedent_deals as P
+    assert P.consideration("each share of common stock will be converted into the right to receive $23.00 in cash, without interest, per share")[:2] == (23.0, "cash")
+    v, kind, _ = P.consideration("the right to receive $12.50 in cash and 0.775 shares of Acme Corp. common stock for each share. The merger consideration represented an implied value of $27.62 per share")
+    assert v == 27.62 and kind.startswith("cash and stock")
+    assert P.consideration("each share will receive 0.5 shares of Parent common stock")[0] is None
+
+def test_addback_ltm_counts_a_charge_first_taken_this_year():
+    import precedent_deals as P
+    facts = {"facts": {"us-gaap": {"GoodwillImpairmentLoss": {"units": {"USD": [
+        {"start": "2024-01-01", "end": "2024-12-31", "val": 0, "filed": "2025-02-20"},
+        {"start": "2025-01-01", "end": "2025-09-30", "val": 289.7e6, "filed": "2025-11-05"}]}}}}}
+    assert abs(P.addback_ltm(facts, "GoodwillImpairmentLoss", "2024-12-31", "2025-09-30") - 289.7) < 1e-6

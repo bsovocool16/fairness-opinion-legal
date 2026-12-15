@@ -15,13 +15,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import load, save, need, SCHEMAS, disclaimer, STATES
 
-NAMES = {"dcf": "a discounted cash flow analysis", "comps": "a selected public companies analysis", "lbo": "a leveraged buyout analysis", "premiums": "a premiums paid analysis",
+NAMES = {"dcf": "a discounted cash flow analysis", "comps": "a selected public companies analysis", "precedents": "a selected precedent transactions analysis",
+         "future_price": "an illustrative analysis of the present value of the future share price of the Company Common Stock", "lbo": "a leveraged buyout analysis", "premiums": "a premiums paid analysis",
          "trading_range": "the 52-week trading range of the Company Common Stock", "sensitivity": None}
-CORE = ("comps", "dcf_pgr", "dcf_exit", "lbo", "premiums")
+CORE = ("comps", "precedents", "dcf_pgr", "dcf_exit", "lbo", "premiums")      # the reference-only analyses (trading range, future price, targets) do not count
 
 def support(val, offer):
     rows = []
-    for k in CORE:
+    for k in [k for k in CORE if k in val["ranges"]]:
         lo, hi = val["ranges"][k]["low"], val["ranges"][k]["high"]
         rows.append({"analysis": k, "low": lo, "high": hi, "offer_vs_range": "above" if offer > hi else ("within" if offer >= lo else "below")})
     ok = sum(r["offer_vs_range"] != "below" for r in rows)
@@ -32,7 +33,7 @@ def letter_text(co, terms, val, deck):
     regime13 = terms["regime"] == "13e-3"
     addressee = terms["addressee"]; addr_block = (addressee[4:] if addressee.lower().startswith("the ") else addressee)
     holders = "the holders of the outstanding shares of common stock of the Company (other than the Excluded Holders)" if regime13 else "the holders of the outstanding shares of common stock of the Company (other than the Excluded Shares)"
-    analyses = [NAMES[a] for a in ("dcf", "comps", "lbo", "premiums", "trading_range") if a in deck["analyses"] and NAMES.get(a)]
+    analyses = [NAMES[a] for a in ("dcf", "comps", "precedents", "lbo", "premiums", "future_price", "trading_range") if a in deck["analyses"] and NAMES.get(a)]
     st = STATES.get(t.get("state_of_incorporation") or "", t.get("state_of_incorporation") or "[state]")
     P = []
     P.append(date)
@@ -51,6 +52,8 @@ def letter_text(co, terms, val, deck):
              "reviewed certain illustrative financial projections for the Company for the fiscal years " + (f"{yrs[-1] + 1} through {yrs[-1] + 5}" if yrs else "[years]") + ", derived from the Company’s publicly reported financial results (the “Projections”);",
              "reviewed the reported prices and trading activity of the Company Common Stock;",
              "compared the financial performance of the Company and the prices and trading activity of the Company Common Stock with those of certain other publicly traded companies that we deemed relevant;"]
+    if "precedents" in deck["analyses"]: items.append("compared certain financial terms of the Merger with the publicly available financial terms of certain other transactions that we deemed relevant;")
+    if "targets" in deck["analyses"]: items.append("reviewed certain publicly available research analyst price targets for the Company Common Stock;")
     items += [f"performed {a};" for a in analyses]
     items.append("performed such other financial studies and analyses and considered such other information and factors as we deemed appropriate.")
     for i, it in enumerate(items): P.append(f"({roman(i + 1)}) {it}")

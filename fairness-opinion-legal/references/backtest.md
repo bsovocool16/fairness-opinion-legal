@@ -154,3 +154,28 @@ python3 scripts/backtest/backtest.py blind ... --precedents                     
 To score the proxy section, run `section-draft` on `<bt dir>/blind` (it is an ordinary deal folder after handoff), then
 `score` again. A new held-out deal is a new spec: copy `examples/backtest/utz.json`, fill the signing terms and the record's
 accession numbers and documents, and cache the target's prices if Yahoo no longer serves the ticker.
+
+## Fourth run: precedents, analyst targets and future share price (2026-12-15)
+
+The lifecycle now builds selected precedent transactions (from EDGAR), an illustrative future share price analysis and, when a
+targets file is supplied, analyst price targets. Assisted mode, audit passed; results in the project's `backtest/utz/precedents-run/`.
+
+| analysis | case | ours $/sh | Citi $/sh | IoU | multiple ours / Citi |
+|---|---|---|---|---|---|
+| precedents | reported | 7.02 – 13.76 | 10.15 – 13.15 | 0.45 | 16.5x – 25.5x / 10.4x – 12.4x |
+| precedents | management | 18.28 – 32.00 | 10.15 – 13.15 | 0.00 | 15.5x – 24.5x / 10.4x – 12.4x |
+| future price (reference) | management | 7.50 – 9.93 | 7.85 – 11.45 | 0.53 | 8.2x – 9.7x / 7.8x – 9.4x EV / NTM EBITDA |
+| targets | – | not built | 8.00 – 15.00 | – | no leak-free dated source in this environment |
+
+Valuation recall rises from 0.67 to 0.83 (5 of Citi's 6 core analyses); the deck misses only the targets page.
+
+- **Future share price** lands close: our multiples (the target's own EV / NTM EBITDA at the unaffected and one-year median
+  prices) bracket Citi's, and the remaining gap is our lower cost of equity (7.6% vs Citi's 9.8%).
+- **Precedents** find 8 public food deals (2017-2025: AdvancePierre/Tyson, Inventure/Utz, Snyder's-Lance/Campbell, Blue Buffalo/
+  General Mills, Pinnacle/Conagra, Sovos/Campbell, Whole Earth/Ozark, TreeHouse/Investindustrial). Two of them overlap Citi's
+  nine (Snyder's-Lance, TreeHouse). The median is 19x LTM EBITDA vs Citi's 11.4x: GAAP EBITDA understates the adjusted figure for
+  targets in a bad year (Sovos 38x, Whole Earth 23x), and Citi's set adds lower-multiple deals EDGAR's SIC filter cannot see
+  (asset carve-outs such as Pringles, Planters and Skippy; WK Kellogg and Hostess in other SIC codes). The reported-case IoU of
+  0.45 is a coincidence of two errors (high multiples on a low EBITDA), not a match.
+- **Analyst targets**: the sources found by web search gave headline target changes without reliable dates, so no targets file was
+  used; feeding the run Citi-window targets chosen with the answer in view would not be a blind test.

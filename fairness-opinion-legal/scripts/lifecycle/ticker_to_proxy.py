@@ -9,7 +9,7 @@
 Options: --buyer NAME  --buyer-type strategic|sponsor|controlling holder|management  --premium 0.30 | --offer-price 51.00
          --regime conventional|13e-3  --addressee "the Board of Directors"  --opinion-date YYYY-MM-DD  --unaffected-date YYYY-MM-DD  --codename "Project X"
          --as-of YYYY-MM-DD (point-in-time fetch)  --cik N (a delisted target)
-         --peers A,B,C  --max-peers 6  --fixture <company.json> (offline: skip fetch and use this file)  --force (letter)
+         --peers A,B,C  --max-peers 6  --targets targets.json  --precedent-deals deals.json  --no-precedents  --fixture <company.json> (offline: skip fetch and use this file)  --force (letter)
 
 Stages and their files (all under <deal dir>/lifecycle/ unless noted; each reads only the files named before it):
   fetch    company.json                         SEC XBRL, prices, betas, peers (fetch_company.py)
@@ -42,9 +42,13 @@ def manifest(deal, stage, status, detail=None):
 def stage_fetch(deal, a):
     P = paths(deal)
     if a.fixture:
-        shutil.copy(a.fixture, P["company"]); print(f"fixture: copied {a.fixture}"); return
+        shutil.copy(a.fixture, P["company"]); print(f"fixture: copied {a.fixture}")
+        if a.targets:
+            import fetch_company; co = load(P["company"]); co["analyst_targets"] = fetch_company.analyst_targets(a.targets, a.as_of or a.opinion_date or co["as_of"]); save(co, P["company"])
+        return
     import fetch_company
-    fetch_company.run(a.ticker, P["lc"], a.peers.split(",") if a.peers else None, a.max_peers, a.as_of, cik=a.cik)
+    fetch_company.run(a.ticker, P["lc"], a.peers.split(",") if a.peers else None, a.max_peers, a.as_of, cik=a.cik,
+                      precedents=not a.no_precedents, precedent_file=a.precedent_deals, targets_file=a.targets)
 
 def stage_terms(deal, a):
     P = paths(deal); co = load(P["company"]); t = co["target"]; hist = t["price"]["history_1y"]
@@ -136,6 +140,9 @@ if __name__ == "__main__":
         g = p.add_mutually_exclusive_group(); g.add_argument("--premium", type=float, default=0.30); g.add_argument("--offer-price", type=float)
         p.add_argument("--regime", choices=["conventional", "13e-3"]); p.add_argument("--addressee"); p.add_argument("--opinion-date"); p.add_argument("--unaffected-date", help="last close before the deal was public (default: the last close before the opinion date)"); p.add_argument("--as-of"); p.add_argument("--cik", help="target CIK, for a company no longer in the SEC ticker list"); p.add_argument("--codename")
         p.add_argument("--peers"); p.add_argument("--max-peers", type=int, default=6); p.add_argument("--fixture"); p.add_argument("--force", action="store_true")
+        p.add_argument("--no-precedents", action="store_true", help="skip the EDGAR search for precedent transactions")
+        p.add_argument("--precedent-deals", help="JSON list of precedent deals to add (asset or private deals EDGAR cannot find)")
+        p.add_argument("--targets", help="JSON list of research analyst price targets {firm, date, target, source}, published before the cutoff")
         p.add_argument("--house-style", default="auto", help="board-book look: auto (match the advisor), default, goldman, perella, jpm, jefferies, citi, evercore")
     r = sub.add_parser("run"); r.add_argument("ticker"); r.add_argument("deal"); common(r)
     s = sub.add_parser("stage"); s.add_argument("stage", choices=STAGES + EXTRA); s.add_argument("deal"); s.add_argument("--ticker"); common(s)

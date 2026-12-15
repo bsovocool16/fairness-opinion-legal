@@ -103,11 +103,16 @@ def projections_stage(truth, val):
                 out[f"{m}_cagr"] = {"blind": r4((a1["blind"] / a0["blind"]) ** (1 / n) - 1), "actual": r4((a1["actual"] / a0["actual"]) ** (1 / n) - 1)}
     return out
 
-BUILT = {"comps", "dcf", "premiums", "trading_range", "lbo"}       # the analyses the lifecycle model builds
+BUILT = {"comps", "precedents", "dcf", "premiums", "trading_range", "lbo", "future_price", "targets"}       # the analyses the lifecycle model can build
+def built(val, key):
+    """The analysis is one the pipeline builds and this run built (precedents and targets need data that may be missing)."""
+    have = set(((val or {}).get("ranges") or {})); have |= {"dcf"} if "dcf_pgr" in have else set()
+    return key in BUILT and key in have
+
 def valuation_stage(truth, val, offer):
     A = truth["section"]["analyses"]; out = {"analyses": {}, "params": {}}
     for key, rec in A.items():
-        r = rec.get("range"); row = {"reference_only": rec.get("reference_only"), "built_by_pipeline": key in BUILT}
+        r = rec.get("range"); row = {"reference_only": rec.get("reference_only"), "built_by_pipeline": built(val, key)}
         if r: row["actual"] = [r["low"], r["high"]]
         b, which = blind_range(val, key, rec.get("method"))
         if b: row["blind"] = [r4(b[0]), r4(b[1])]; row["blind_from"] = which
@@ -118,8 +123,8 @@ def valuation_stage(truth, val, offer):
         out["analyses"][key] = row
     core = [k for k, v in A.items() if v.get("range") and not v.get("reference_only")]
     scored = [out["analyses"][k] for k in core if "iou" in out["analyses"][k]]
-    out["summary"] = {"advisor_core_analyses": core, "pipeline_covers": [k for k in core if k in BUILT],
-                      "recall": round(len([k for k in core if k in BUILT]) / len(core), 4) if core else None,
+    out["summary"] = {"advisor_core_analyses": core, "pipeline_covers": [k for k in core if out["analyses"][k]["built_by_pipeline"]],
+                      "recall": round(len([k for k in core if out["analyses"][k]["built_by_pipeline"]]) / len(core), 4) if core else None,
                       "mean_iou": r4(statistics.fmean(x["iou"] for x in scored)) if scored else None,
                       "mean_abs_midpoint_error": r4(statistics.fmean(abs(x["midpoint_error"]) for x in scored)) if scored else None,
                       "offer_side_agreement": r4(statistics.fmean(1.0 if x["offer_side_agrees"] else 0.0 for x in scored)) if scored else None}
@@ -135,6 +140,13 @@ def valuation_stage(truth, val, offer):
     cp = (A.get("comps") or {}).get("params", {})
     if cp.get("multiple_applied"):
         out["params"]["comps_multiple"] = {"blind": [cell(val, "comps_lo"), cell(val, "comps_hi")], "blind_basis": "EV / LTM EBITDA", "actual": cp["multiple_applied"], "actual_basis": cp.get("multiple_basis", "")[:120]}
+    pc = (A.get("precedents") or {}).get("params", {})
+    if pc.get("multiple_applied") and cell(val, "prec_lo") is not None:
+        out["params"]["precedents_multiple"] = {"blind": [cell(val, "prec_lo"), cell(val, "prec_hi")], "blind_basis": "transaction value / LTM EBITDA", "actual": pc["multiple_applied"], "actual_basis": pc.get("multiple_basis", "")[:120]}
+        if pc.get("peer_low_high_median"): out["params"]["precedents_median"] = {"blind": r4(cell(val, "prec_median")), "actual": pc["peer_low_high_median"][2]}
+    fpp = (A.get("future_price") or {}).get("params", {})
+    if fpp.get("multiple_applied") and cell(val, "fp_mult_lo") is not None:
+        out["params"]["future_price_multiple"] = {"blind": [r4(cell(val, "fp_mult_lo")), r4(cell(val, "fp_mult_hi"))], "blind_basis": "EV / NTM EBITDA", "actual": fpp["multiple_applied"]}
     pp = (A.get("premiums") or {}).get("params", {})
     if pp.get("premium"): out["params"]["premium"] = {"blind": [cell(val, "prem_lo"), cell(val, "prem_hi")], "actual": pp["premium"]}
     peers_a = (A.get("comps") or {}).get("peers") or []; peers_b = [p.get("name") for p in (val or {}).get("peers") or []]

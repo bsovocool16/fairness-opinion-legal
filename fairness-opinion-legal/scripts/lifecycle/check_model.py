@@ -4,14 +4,14 @@
 Rules (references/lifecycle.md), each finding naming the cell:
   C1 color: a typed number or date is blue; a formula is black, or green when it references another tab; no formula is blue
   C2 no hardcodes in formulas: a formula carries no numeric literal other than the structural constants 0, 1, 2, 3, 4, 0.5, 12, 365
-  C3 input placement: typed numbers appear only on the input tabs (Assumptions, Historicals, Comps, WACC)
+  C3 input placement: typed numbers appear only on the input tabs (Assumptions, Historicals, Comps, WACC, Precedents, Research)
   C4 units: every tab other than Cover states its units in B2
   C5 no errors: after recalculation no cell holds #DIV/0!, #REF!, #NAME?, #VALUE!, #N/A, #NUM! or a LibreOffice Err:5xx
   C6 no orphan inputs: every input on Assumptions is referenced by some formula
 Exit status 1 when any rule fails. Usable on any workbook, not only the ones build_model.py writes."""
 import sys, re, json, argparse
 from openpyxl import load_workbook
-INPUT_TABS = {"Assumptions", "Historicals", "Comps", "WACC"}
+INPUT_TABS = {"Assumptions", "Historicals", "Comps", "WACC", "Precedents", "Research"}
 ALLOWED = {0.0, 1.0, 2.0, 3.0, 4.0, 0.5, 12.0, 365.0}
 BLUE, GREEN = "0000FF", "008000"
 ERR = re.compile(r"^(#DIV/0!|#REF!|#NAME\?|#VALUE!|#N/A|#NUM!|#NULL!|Err:\d{3})$")

@@ -26,7 +26,7 @@ FMT = {"mm": '#,##0.0_);(#,##0.0);"–"_)', "pct": '0.0%_);(0.0%);"–"_)', "x":
        "beta": '0.00_);(0.00)', "date": 'mmm d, yyyy', "year": '0"A"', "yearE": '0"E"', "int": '0', "factor": '0.000_);(0.000)', "flag": '0'}
 THIN = Side(style="thin", color="000000")
 UNITS = "($ in millions, except per-share data; shares in millions)"
-SHEETS = ["Cover", "Assumptions", "Historicals", "DCF", "WACC", "Comps", "LBO", "Sensitivity", "Summary"]
+SHEETS = ["Cover", "Assumptions", "Historicals", "DCF", "WACC", "Comps", "Precedents", "LBO", "FuturePrice", "Research", "Sensitivity", "Summary"]
 N_PROJ = 5
 
 class Tab:
@@ -109,6 +109,19 @@ def ebitda_of(v, case):
     if v.get("ebit") is None: return None
     return (v.get("ebit") or 0) + (v.get("da") or 0) + ((v.get("sbc") or 0) if case in ("ex_sbc", "management") else 0)
 
+def precedent_ebitda(d, case):
+    """A precedent target's LTM EBITDA: EBIT + D&A + impairment and restructuring charges (non-cash or one-off; deal multiples are
+    quoted before them), + SBC except in the reported case. Matches the Precedents tab's formula."""
+    v = d["ltm"]["values"]
+    if v.get("ebit") is None: return None
+    return v["ebit"] + (v.get("da") or 0) + (v.get("impairment") or 0) + (v.get("restructuring") or 0) + ((v.get("sbc") or 0) if case in ("ex_sbc", "management") else 0)
+
+def precedent_tv(d):
+    b = d["balance"]; return d["offer_price"] * d["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (b.get("nci") or 0) + (b.get("preferred") or 0)
+
+def precedent_multiple(d, case):
+    e = precedent_ebitda(d, case); return precedent_tv(d) / e if e and e > 0 else None
+
 def defaults(co, terms, case="reported"):
     case, _, wacc = case.partition("+"); w = set(WACC_KEYS) if wacc == "combined" else {wacc} if wacc else set()
     """Starting assumptions, all judgment inputs entered in blue and editable; each one's basis is written next to it."""
@@ -144,6 +157,10 @@ def defaults(co, terms, case="reported"):
         if eb > 0 and 0 < ev / eb < 50: mults.append(ev / eb)
         dcaps.append(p["balance"]["debt"] / (p["balance"]["debt"] + mcap))
         if p["price"].get("beta_adj"): betas.append(p["price"]["beta_adj"])
+    pm = [m for m in (precedent_multiple(d, case) for d in co.get("precedents") or []) if m is not None and 0 < m <= 50]
+    pmed = statistics.median(pm) if pm else None
+    plo, phi = (pctile(pm, 0.25), pctile(pm, 0.75)) if len(pm) >= 3 else ((pmed * 0.85, pmed * 1.15) if pm else (None, None))
+    hist1 = [x[1] for x in (t["price"].get("history_1y") or []) if x[1]]
     med = statistics.median(mults) if mults else 10.0
     lo, hi = (pctile(mults, 0.25), pctile(mults, 0.75)) if len(mults) >= 3 else (med * 0.85, med * 1.15)
     rf = co["market"]["risk_free"].get("rate") or 0.0425; rf_src = co["market"]["risk_free"]
@@ -155,7 +172,9 @@ def defaults(co, terms, case="reported"):
             "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0,
             "beta_src": 2 if "own_beta" in w else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": r2(kd, 0.0025), "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
             "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(med, 0.5), "exit_step": 1.0, "midyear": 1,
-            "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0, "prem_lo": 0.25, "prem_hi": 0.45,
+            "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0,
+            "prec_lo": r2(plo, 0.5) if pm else None, "prec_hi": max(r2(phi, 0.5), r2(plo, 0.5) + 0.5) if pm else None, "n_prec": len(pm),
+            "px_med1y": round(statistics.median(hist1), 4) if hist1 else None, "prem_lo": 0.25, "prem_hi": 0.45,
             "lbo_lev": 5.0, "lbo_rate": r2(rf + 0.04, 0.0025), "lbo_exit": r2(med, 0.5), "irr_lo": 0.20, "irr_hi": 0.25, "lbo_fees": 0.02, "hold": N_PROJ,
             "basis": {"growth": (f"year 1: LTM revenue to {anchor[1]} plus the remaining {anchor[2]:.2f} of the year at the year-2 rate; then " if anchor else "")
                                 + f"3-year revenue CAGR {cagr:.1%} (capped -5% to 15%), fading to terminal growth + 1.0% by year {N_PROJ}",
@@ -164,6 +183,9 @@ def defaults(co, terms, case="reported"):
                       "case": CASES[case], "da": "3-year average D&A / revenue", "capex": "3-year average capex / revenue",
                       "nwc": "latest fiscal year NWC (current assets less cash, less current liabilities excluding debt) / revenue",
                       "tax": "U.S. federal 21% plus a blended state rate", "exit": "peer median EV / LTM EBITDA, rounded to 0.5x", "comps": "peer 25th-75th percentile EV / LTM EBITDA, rounded to 0.5x",
+                      "prec": (f"precedent 25th-75th percentile transaction value / LTM EBITDA ({len(pm)} deals with a meaningful multiple), rounded to 0.5x" if len(pm) >= 3 else
+                               f"precedent median transaction value / LTM EBITDA ± 15% (only {len(pm)} deal(s) with a meaningful multiple), rounded to 0.5x"),
+                      "future": "multiples: the target's EV / NTM EBITDA at the unaffected price and at its one-year median closing price (on the same NTM EBITDA); discounted at the cost of equity",
                       "erp": ("upper end of commonly used long-horizon estimates (about 5% to 6.5%), judgment input" if "erp_high" in w else "long-horizon equity risk premium, judgment input"),
                       "beta_src": "1 = peer median adjusted unlevered beta; 2 = the target's own (both on the WACC tab)",
                       "debt_beta": "debt beta for a high-yield issuer, used when unlevering and relevering; judgment input",
@@ -253,6 +275,13 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     scalar("Selected EV / LTM EBITDA, low", D["comps_lo"], "x", "comps_lo", D["basis"]["comps"])
     scalar("Selected EV / LTM EBITDA, high", D["comps_hi"], "x", "comps_hi", D["basis"]["comps"])
     scalar("Multiples above this are shown as NM", D["nm_cap"], "x", "nm_cap", "excluded from the statistics, as is any negative EBITDA")
+    if D["prec_lo"] is not None:
+        r += 1; asm.header(r, 2, 9, "Selected precedent transactions"); r += 1
+        scalar("Selected transaction value / LTM EBITDA, low", D["prec_lo"], "x", "prec_lo", D["basis"]["prec"])
+        scalar("Selected transaction value / LTM EBITDA, high", D["prec_hi"], "x", "prec_hi", D["basis"]["prec"])
+    if D["px_med1y"]:
+        r += 1; asm.header(r, 2, 9, "Illustrative future share price"); r += 1
+        scalar("One-year median closing price", D["px_med1y"], "ps", "px_med1y", f"median of daily closes, 52 weeks to {P['date']}; sets the high (or low) EV / NTM EBITDA multiple")
     r += 1; asm.header(r, 2, 9, "Premiums paid"); r += 1
     scalar("Premium to unaffected price, low", D["prem_lo"], "pct", "prem_lo", D["basis"]["prem"])
     scalar("Premium to unaffected price, high", D["prem_hi"], "pct", "prem_hi", D["basis"]["prem"])
@@ -556,6 +585,102 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     reg["lbo_ps_hi"], reg["lbo_ps_lo"] = reg.pop("lbo_ps_a"), reg.pop("lbo_ps_b")     # the low IRR gives the high price
     reg["lbo_debt"] = f"LBO!${l_debt[0]}${l_debt[1:]}"
 
+    # ---------------- Precedents ----------------
+    deals = [d for d in (co.get("precedents") or []) if d.get("ltm", {}).get("values", {}).get("ebit") is not None]
+    if D["prec_lo"] is not None and deals:
+        pr = Tab(wb, "Precedents", "Selected Precedent Transactions Analysis", {"A": 2, "B": 11, "C": 30, "D": 26, **{L(c): 11 for c in range(5, 21)}, "U": 60}); tabs["Precedents"] = pr
+        heads = ["Announced", "Target", "Acquirer", "Price per share", "Shares (mm)", "Equity value", "Debt", "Cash", "NCI + pref.", "Transaction value", "LTM revenue", "LTM EBIT",
+                 "LTM D&A", "Impairment and restructuring", "LTM SBC" if case != "reported" else "LTM SBC (memo)", "LTM EBITDA", "TV / LTM revenue", "TV / LTM EBITDA", "Source"]
+        pr.header(4, 2, 21)
+        for i, h in enumerate(heads): c = pr.ws.cell(row=4, column=2 + i, value=h); c.alignment = Alignment(horizontal="center" if i > 2 else "left", wrap_text=True)
+        pr.ws.row_dimensions[4].height = 42; p0 = 5
+        for j, d in enumerate(deals):
+            r = p0 + j; v = d["ltm"]["values"]; b = d["balance"]; s_ = d["source"]
+            pr.put(r, 2, datetime.date.fromisoformat(d["announced"]), "mmm yy", align="center"); pr.ws.cell(row=r, column=3, value=d["target"]); pr.ws.cell(row=r, column=4, value=d.get("acquirer") or "–")
+            pr.put(r, 5, d["offer_price"], "ps"); pr.put(r, 6, round(d["shares_out_mm"], 3), "shares"); pr.put(r, 7, f"=E{r}*F{r}", "mm")
+            pr.put(r, 8, round(b.get("debt") or 0, 3), "mm"); pr.put(r, 9, round(b.get("cash") or 0, 3), "mm"); pr.put(r, 10, round((b.get("nci") or 0) + (b.get("preferred") or 0), 3), "mm")
+            pr.put(r, 11, f"=G{r}+H{r}-I{r}+J{r}", "mm"); pr.put(r, 12, round(v.get("revenue") or 0, 3), "mm"); pr.put(r, 13, round(v.get("ebit") or 0, 3), "mm"); pr.put(r, 14, round(v.get("da") or 0, 3), "mm")
+            pr.put(r, 15, round((v.get("impairment") or 0) + (v.get("restructuring") or 0), 3), "mm"); pr.put(r, 16, round(v.get("sbc") or 0, 3), "mm")
+            pr.put(r, 17, f"=M{r}+N{r}+O{r}" + (f"+P{r}" if case != "reported" else ""), "mm")
+            for c, den in ((18, "L"), (19, "Q")): pr.put(r, c, f"=IF(OR({den}{r}<=0,K{r}/{den}{r}>Assumptions!{reg['nm_cap'].split('!')[1]}),\"NM\",K{r}/{den}{r})", "x", align="right")
+            pr.ws.cell(row=r, column=21, value=f"{s_['form']} filed {s_['filed']} ({s_['acc']}): \"{d['quote'][:150]}\"; consideration {d['consideration']}; announced {d['announced']} ({d['announced_basis']})"
+                       + ("; named by the user" if d.get("named_by_user") else "")).font = Font(size=8, color=GREY)
+        pN = p0 + len(deals) - 1; r = pN + 1; pr.total(r, 2, 19); prow = {}
+        for name, f in stats:
+            pr.label(r, name, c=3, bold=True)
+            for c in (18, 19): pr.put(r, c, "=IFERROR(" + f.format(f"{L(c)}{p0}:{L(c)}{pN}") + ",\"NM\")", "x", bold=True)
+            prow[name] = r; r += 1
+        r += 2; pr.header(r, 3, 6, "Implied value per share"); r += 1
+        pr.colhead(r, 5, "Low"); pr.colhead(r, 6, "High"); r += 1
+        pr.label(r, "Selected transaction value / LTM EBITDA", c=3); pr.put(r, 5, f"={reg['prec_lo']}", "x"); pr.put(r, 6, f"={reg['prec_hi']}", "x"); rm_ = r; r += 1
+        pr.label(r, f"{t['name']} LTM EBITDA", c=3); pr.put(r, 5, f"={reg['h_ebitda_ltm']}", "mm"); pr.put(r, 6, f"={reg['h_ebitda_ltm']}", "mm"); re2 = r; r += 1
+        pr.label(r, "Implied enterprise value", c=3); pr.put(r, 5, f"=E{rm_}*E{re2}", "mm"); pr.put(r, 6, f"=F{rm_}*F{re2}", "mm"); rv2 = r; r += 1
+        pr.label(r, "Less: net debt, NCI and preferred", c=3); pr.put(r, 5, f"={reg['net_adj']}", "mm"); pr.put(r, 6, f"={reg['net_adj']}", "mm"); ra2 = r; r += 1
+        pr.label(r, "Implied equity value", c=3); pr.put(r, 5, f"=E{rv2}+E{ra2}", "mm"); pr.put(r, 6, f"=F{rv2}+F{ra2}", "mm"); rq2 = r; pr.total(r, 5, 6); r += 1
+        pr.label(r, "Implied value per share", c=3, bold=True); reg["prec_ps_lo"] = pr.put(r, 5, f"=E{rq2}/{reg['shares']}", "ps", bold=True); reg["prec_ps_hi"] = pr.put(r, 6, f"=F{rq2}/{reg['shares']}", "ps", bold=True); r += 2
+        pr.ws.cell(row=r, column=2, value=f"Deals: {co.get('precedent_basis', '')}. Transaction value = price per share x cover-page shares + debt - cash + NCI and preferred, from the target's last balance sheet filed before the announcement. "
+                   "LTM EBITDA = EBIT + D&A + impairment and restructuring charges" + (" + stock-based compensation" if case != "reported" else "") + ", from XBRL as filed before the announcement; not the adjusted EBITDA each acquirer saw.").font = Font(italic=True, size=9, color=GREY)
+        pr.ws.freeze_panes = "E5"
+        reg.update({"prec_table": f"Precedents!B{p0}:T{pN}", "prec_stats": f"Precedents!C{prow['Maximum']}:S{prow['Minimum']}", "prec_median": pr.a(prow["Median"], 19),
+                    "prec_q1": pr.a(prow["25th percentile"], 19), "prec_q3": pr.a(prow["75th percentile"], 19)})
+
+    # ---------------- Illustrative future share price ----------------
+    if D["px_med1y"]:
+        fp = Tab(wb, "FuturePrice", "Illustrative Future Share Price Analysis (present value)", {"A": 2, "B": 48, **{L(c): 13 for c in range(3, 8)}, "H": 60}); tabs["FuturePrice"] = fp
+        c1, c2 = L(cols[0]), L(cols[1]); r = 4; fp.header(r, 2, 4, "Trading multiples"); r += 1
+        def fl(label, f, fmt, key=None, bold=False, note=""):
+            nonlocal r
+            fp.label(r, label, indent=0 if bold else 1, bold=bold); a_ = fp.put(r, 3, f, fmt, bold=bold)
+            if note: fp.ws.cell(row=r, column=8, value=note).font = Font(italic=True, size=9, color=GREY)
+            if key: reg[key] = a_
+            r += 1; return fp.loc(r - 1, 3)
+        f_ntm = fl("NTM EBITDA at the valuation date", f"=DCF!{c1}{R['frac']}*DCF!{c1}{R['ebitda']}+(1-DCF!{c1}{R['frac']})*DCF!{c2}{R['ebitda']}", "mm", "fp_ntm", note="the rest of the first projected year plus the matching part of the second")
+        f_ev0 = fl("Enterprise value at the unaffected price", f"=Comps!J{rt}", "mm")
+        f_m0 = fl("EV / NTM EBITDA at the unaffected price", f"={f_ev0}/{f_ntm}", "x", "fp_mult_now")
+        f_ev1 = fl("Enterprise value at the one-year median price", f"={reg['px_med1y']}*{reg['shares']}-{reg['net_adj']}", "mm")
+        f_m1 = fl("EV / NTM EBITDA at the one-year median price", f"={f_ev1}/{f_ntm}", "x", "fp_mult_med", note="same NTM EBITDA: an approximation of the median of daily NTM multiples, which needs consensus estimates")
+        f_lo = fl("Multiple applied, low", f"=MIN({f_m0},{f_m1})", "x", "fp_mult_lo", bold=True); f_hi = fl("Multiple applied, high", f"=MAX({f_m0},{f_m1})", "x", "fp_mult_hi", bold=True)
+        f_ke = fl("Discount rate: cost of equity", f"={reg['ke']}", "pct", "fp_ke", note="WACC tab")
+        r += 1; fp.header(r, 2, 6, "Future value at each fiscal year end, discounted to the valuation date"); r += 1
+        fcols = [3, 4, 5]
+        for k, c in enumerate(fcols): fp.put(r, c, f"=DCF!{L(cols[k])}4", "yearE", bold=True, align="center")
+        FR = {}; r += 1
+        def frow(key, label, f, fmt="mm", bold=False):
+            nonlocal r
+            fp.label(r, label, indent=0 if bold else 1, bold=bold)
+            for k, c in enumerate(fcols): fp.put(r, c, f(k, c), fmt, bold=bold)
+            FR[key] = r; r += 1
+        frow("date", "Fiscal year end", lambda k, c: f"=DCF!{L(cols[k])}5", "date")
+        frow("yrs", "Years from the valuation date", lambda k, c: f"=({L(c)}{FR['date']}-{reg['val_date']})/365", "factor")
+        frow("ntm", "NTM EBITDA (next fiscal year)", lambda k, c: f"=DCF!{L(cols[k + 1])}{R['ebitda']}")
+        frow("lfcf", "Levered free cash flow to that date", lambda k, c: f"=DCF!{L(cols[k])}{R['ufcf_p']}-{reg['debt']}*{reg['kd']}*(1-{reg['tax_m']})*DCF!{L(cols[k])}{R['frac']}")
+        frow("adj", "Net debt, NCI and preferred (negative)", lambda k, c: f"={reg['net_adj']}+SUM($C${FR['lfcf']}:{L(c)}{FR['lfcf']})")
+        for tag, m_ in (("lo", f_lo), ("hi", f_hi)):
+            frow(f"ev_{tag}", f"Future enterprise value at the {'low' if tag == 'lo' else 'high'} multiple", lambda k, c, m_=m_: f"=${m_[0]}${m_[1:]}*{L(c)}{FR['ntm']}")
+            frow(f"ps_{tag}", "Future value per share", lambda k, c, tag=tag: f"=({L(c)}{FR['ev_' + tag]}+{L(c)}{FR['adj']})/{reg['shares']}", "ps")
+            frow(f"pv_{tag}", "Present value per share", lambda k, c, tag=tag, ke=f_ke: f"={L(c)}{FR['ps_' + tag]}/(1+${ke[0]}${ke[1:]})^{L(c)}{FR['yrs']}", "ps", bold=True)
+        r += 1; fp.header(r, 2, 4, "Implied value per share (present value)"); r += 1
+        fp.colhead(r, 3, "Low"); fp.colhead(r, 4, "High"); r += 1
+        fp.label(r, "Range across the three dates and two multiples", bold=True)
+        reg["fp_ps_lo"] = fp.put(r, 3, f"=MIN(C{FR['pv_lo']}:E{FR['pv_lo']})", "ps", bold=True); reg["fp_ps_hi"] = fp.put(r, 4, f"=MAX(C{FR['pv_hi']}:E{FR['pv_hi']})", "ps", bold=True)
+        reg["fp_grid"] = f"FuturePrice!C{FR['date']}:E{FR['pv_hi']}"
+        fp.ws.cell(row=r + 2, column=2, value="Net debt rolls forward with levered free cash flow (unlevered free cash flow less after-tax interest at the pre-tax cost of debt on today's debt); no dividends or buybacks; share count held flat.").font = Font(italic=True, size=9, color=GREY)
+
+    # ---------------- Research analyst price targets ----------------
+    tg = co.get("analyst_targets") or {}; items = tg.get("items") or []
+    if items:
+        rs_ = Tab(wb, "Research", "Research Analyst Price Targets (for reference)", {"A": 2, "B": 34, "C": 13, "D": 13, "E": 80}); tabs["Research"] = rs_
+        rs_.header(4, 2, 5); [rs_.ws.cell(row=4, column=c, value=h) for c, h in ((2, "Firm"), (3, "Date"), (4, "Price target"), (5, "Source"))]
+        for j, it in enumerate(sorted(items, key=lambda x: x["date"], reverse=True)):
+            rr = 5 + j; rs_.ws.cell(row=rr, column=2, value=it["firm"]); rs_.put(rr, 3, datetime.date.fromisoformat(it["date"]), "date", align="center"); rs_.put(rr, 4, float(it["target"]), "ps")
+            rs_.ws.cell(row=rr, column=5, value=it.get("source", "")).font = Font(size=8, color=GREY)
+        tN = 5 + len(items) - 1; r = tN + 1; rs_.total(r, 2, 4)
+        for name, f in (("High", "MAX"), ("Median", "MEDIAN"), ("Low", "MIN")):
+            rs_.label(r, name, bold=True); reg[f"tgt_{name.lower()}"] = rs_.put(r, 4, f"={f}(D5:D{tN})", "ps", bold=True); r += 1
+        rs_.label(r, "Number of targets"); reg["tgt_n"] = rs_.put(r, 4, f"=COUNT(D5:D{tN})", "int"); r += 1
+        reg["tgt_table"] = f"Research!B5:D{tN}"
+        rs_.ws.cell(row=r + 1, column=2, value=f"{tg.get('basis', '')} Undiscounted; price targets are each analyst's estimate of the share price in about twelve months, not a valuation.").font = Font(italic=True, size=9, color=GREY)
+
     # ---------------- Sensitivity ----------------
     se = Tab(wb, "Sensitivity", "Discounted Cash Flow Sensitivity — Implied Value per Share", {"A": 2, "B": 30, **{L(c): 12 for c in range(3, 9)}}); tabs["Sensitivity"] = se
     pvsum = lambda w: f"SUMPRODUCT(DCF!${L(cols[0])}${R['ufcf_p']}:${LC}${R['ufcf_p']},1/(1+{w})^DCF!${L(cols[0])}${R['per']}:${LC}${R['per']})"
@@ -604,6 +729,9 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
           ("Discounted cash flow — perpetuity growth", f"={reg['dcf_pgr_lo']}", f"={reg['dcf_pgr_hi']}", "WACC and perpetuity growth ranges", "dcf_pgr"),
           ("Discounted cash flow — exit multiple", f"={reg['dcf_exit_lo']}", f"={reg['dcf_exit_hi']}", "WACC and exit multiple ranges", "dcf_exit"),
           ("Leveraged buyout", f"={reg['lbo_ps_lo']}", f"={reg['lbo_ps_hi']}", "target IRR range", "lbo")]
+    if "prec_ps_lo" in reg: ff.insert(3, ("Selected precedent transactions", f"={reg['prec_ps_lo']}", f"={reg['prec_ps_hi']}", "selected transaction value / LTM EBITDA range", "precedents"))
+    if "fp_ps_lo" in reg: ff.append(("Illustrative future share price (reference)", f"={reg['fp_ps_lo']}", f"={reg['fp_ps_hi']}", "EV / NTM EBITDA, discounted at the cost of equity", "future_price"))
+    if "tgt_low" in reg: ff.append(("Analyst price targets (reference)", f"={reg['tgt_low']}", f"={reg['tgt_high']}", "research analyst price targets, undiscounted", "targets"))
     for label, lo, hi, basis, key in ff:
         sm.label(r, label, indent=1); reg[f"ff_{key}_lo"] = sm.put(r, 3, lo, "ps"); reg[f"ff_{key}_hi"] = sm.put(r, 4, hi, "ps"); sm.put(r, 5, f"=D{r}-C{r}", "ps")
         sm.ws.cell(row=r, column=6, value=basis).font = Font(italic=True, size=9, color=GREY); r += 1
@@ -615,7 +743,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     ch.y_axis.scaling.orientation = "minMax"; ch.x_axis.scaling.orientation = "maxMin"; ch.y_axis.numFmt = "$#,##0"; ch.y_axis.majorGridlines = None
     sm.ws.add_chart(ch, f"B{r + 3}")
     wb.calculation = CalcProperties(fullCalcOnLoad=True)
-    wb._sheets = [wb[n] for n in SHEETS]
+    wb._sheets = [wb[n] for n in SHEETS if n in wb.sheetnames]
     out = Path(out); out.mkdir(parents=True, exist_ok=True); p = out / fname; wb.save(p)
     return p, reg, D
 
@@ -669,29 +797,34 @@ def sanity(v):
         rg, rx = g("rdcf_g"), g("rdcf_x")
         rev = f" (reverse DCF: the unaffected price implies {rg:.1%} perpetuity growth or a {rx:.1f}x exit multiple)" if isinstance(rg, (int, float)) and isinstance(rx, (int, float)) else ""
         if len(far) >= 2: F.append(f"the comps and DCF midpoints ({', '.join(f'${m:,.2f}' for m in intrinsic)}) sit more than 30% from the unaffected price of ${px:,.2f}: the projections or the peers likely do not reflect what the market prices in; review both before relying on a 'fair' result{rev}")
-    for k in ("trading_range", "premiums", "comps", "dcf_pgr", "dcf_exit", "lbo"):
+    for k in [k for k in RANGE_KEYS if f"ff_{k}_lo" in v]:
         lo, hi = g(f"ff_{k}_lo"), g(f"ff_{k}_hi")
         if not isinstance(lo, (int, float)) or not isinstance(hi, (int, float)): F.append(f"{k}: no numeric range"); continue
         if lo > hi: F.append(f"{k}: low {lo:.2f} above high {hi:.2f}")
         if lo <= 0: F.append(f"{k}: non-positive value per share ({lo:.2f})")
     return F
 
+RANGE_KEYS = ("trading_range", "premiums", "comps", "precedents", "dcf_pgr", "dcf_exit", "lbo", "future_price", "targets")
+REFERENCE = ("trading_range", "future_price", "targets")       # shown for reference; not valuation methodologies the opinion rests on
+
 def evaluate(model, reg, co, D, out, log=print):
     """Recalculate a model (freshly built or edited by hand) and write valuation.json from its cells."""
     calc = recalc(model); vals, wb = read_values(calc, reg); errs = errors(wb)
     shutil.copy(calc, Path(out) / "model_values.xlsx")
     flags = sanity(vals); num = lambda k: vals[k]["value"]
-    ranges = {k: {"low": num(f"ff_{k}_lo"), "high": num(f"ff_{k}_hi")} for k in ("trading_range", "premiums", "comps", "dcf_pgr", "dcf_exit", "lbo")}
+    ranges = {k: {"low": num(f"ff_{k}_lo"), "high": num(f"ff_{k}_hi")} for k in RANGE_KEYS if f"ff_{k}_lo" in vals}
     doc = {"schema": SCHEMAS["valuation"], "ticker": co["target"]["ticker"], "target": co["target"]["name"], "model": str(model), "model_values": str(Path(out) / "model_values.xlsx"),
            "synthetic": bool(co.get("synthetic")), "ranges": ranges, "cells": vals, "assumption_basis": D["basis"], "errors": errs, "flags": flags,
-           "peers": [{"name": x["name"], "ticker": x["ticker"]} for x in co["peers"]], "peer_basis": co["peer_basis"], "as_of": co["as_of"]}
+           "peers": [{"name": x["name"], "ticker": x["ticker"]} for x in co["peers"]], "peer_basis": co["peer_basis"], "as_of": co["as_of"],
+           "precedents": [{"target": d["target"], "acquirer": d.get("acquirer"), "announced": d["announced"]} for d in co.get("precedents") or []] if "precedents" in ranges else [],
+           "precedent_basis": co.get("precedent_basis"), "targets_basis": (co.get("analyst_targets") or {}).get("basis"), "reference": [k for k in REFERENCE if k in ranges]}
     vp = save(doc, Path(out) / "valuation.json"); log(f"wrote {vp}")
     log("ranges ($/share): " + "; ".join(f"{k} {v['low']:.2f}-{v['high']:.2f}" if isinstance(v['low'], (int, float)) and isinstance(v['high'], (int, float)) else f"{k} n/a" for k, v in ranges.items()))
     if errs: log(f"FORMULA ERRORS ({len(errs)}): {errs[:10]}")
     for f in flags: log(f"flag: {f}")
     return doc
 
-CASE_CELLS = ("beta_u", "beta_l", "ke", "rf", "erp", "kd", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
+CASE_CELLS = ("prec_lo", "prec_hi", "prec_median", "fp_mult_lo", "fp_mult_hi", "fp_ke", "beta_u", "beta_l", "ke", "rf", "erp", "kd", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
 def case_summary(doc, case):
     return {"label": case_label(case), "ranges": doc["ranges"], "flags": doc["flags"], "errors": doc["errors"], "model": doc["model"], "model_values": doc["model_values"],
             "cells": {k: doc["cells"][k] for k in CASE_CELLS if k in doc["cells"]}}
