@@ -200,3 +200,23 @@ Valuation recall rises from 0.67 to 0.83 (5 of Citi's 6 core analyses); the deck
   0.45 is a coincidence of two errors (high multiples on a low EBITDA), not a match.
 - **Analyst targets**: the sources found by web search gave headline target changes without reliable dates, so no targets file was
   used; feeding the run Citi-window targets chosen with the answer in view would not be a blind test.
+
+## Fifth run: analyst price targets from S&P Capital IQ news (2026-12-15)
+
+Capital IQ Pro's broker estimate pages were no help: broker names need contributor entitlements, and a delisted company has
+no current estimates. Its company news feed (MT Newswires, Dow Jones) carries dated headlines that name the firm and the new
+target, e.g. "Price Target Cut to $8.00/Share From $8.50 by UBS". Every such headline dated before the cutoff went into
+`examples/backtest/utz-targets.json` (8 headlines, Jan 14 to Jul 16, 2026), each with its wire, date and headline as the source;
+nothing was left out to fit Citi's range. The spec passes the file as `assisted.targets`; `blind --assisted` refuses a file
+that holds any target dated after the cutoff. The existing rule (latest per firm, 120 days to the cutoff, set in 0.6.0 before
+any data was seen) keeps four: UBS $8.00 (Jul 16), Barclays $10.00 (Apr 15), BTIG $10.00 (Apr 14), RBC $15.00 (Apr 9).
+
+| analysis | ours | Citi | IoU |
+|---|---|---|---|
+| targets | 8.00 – 15.00 (median 10.00, 4 firms) | 8.00 – 15.00 (median 10.50) | 1.00 |
+
+Valuation recall goes to 1.00 (6 of 6). The median differs: Piper Sandler, Jefferies and Stephens also covered Utz, but no
+pre-cutoff headline in the feed gives their targets, so Citi likely had one or two more. The range matching exactly is partly
+luck (the high and low happen to be firms with headlines). On another deal the feed may miss the extreme targets; treat a
+sparse feed as a reason to widen the window, not as a match. The source is a licensed terminal, so the pipeline still takes
+targets only from a user-supplied file.

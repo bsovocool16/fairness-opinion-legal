@@ -56,6 +56,11 @@
    ],
    "source": "Utz Brands 2026 proxy statement (DEF 14A, 0001193125-26-103020), compensation peer group for fiscal 2025; TreeHouse (THS) and WK Kellogg (KLG) left out because they were acquired and Yahoo no longer serves their prices",
    "source_filed": "2026-03-12"
+  },
+  "targets": {
+   "file": "utz-targets.json",
+   "source": "S&P Capital IQ Pro news headlines (MT Newswires, Dow Jones) naming firm, target and date; latest used is UBS, 2026-07-16",
+   "source_filed": "2026-07-16"
   }
  }
 }
