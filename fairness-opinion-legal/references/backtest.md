@@ -142,6 +142,27 @@ interest over debt; Citi 7.8%, an expected market yield) and leverage (35% vs ab
 Citi's, so the projections and terminal assumptions, not the discount rate, are now the larger difference. FRED and treasury.gov were
 unreachable from the cloud session, so the long-bond case used the 30-year yield; a 20-year (FRED DGS20) is used when reachable.
 
+## Fourth run: cost of debt from an implied rating (2026-12-15)
+
+Our pre-tax cost of debt was 5.0%, LTM interest over total debt; Citi used 7.8%, a market yield. The book rate understates what
+Utz would pay on new debt (its term loan is swapped and its coupons were set earlier), so the model now prices debt at the market
+yield for an implied rating, with rules fixed before scoring: S&P's anchor matrix at the bucket level, financial risk from debt /
+credit EBITDA, business risk from scale, and ICE BofA effective yields by rating from FRED on the cutoff date. Utz: $842mm debt over
+credit EBITDA of $203mm (management's $219mm less $16mm SBC) is 4.2x, "aggressive"; $1.4bn revenue is "fair" business risk; the
+matrix gives BB, and the ICE BofA BB yield on 2026-07-20 was 5.90%. A new judgment case, `+lower_rating`, uses the B yield (7.14%).
+
+| | base | own beta | long-bond rf | ERP 6.5% | rating one lower | all three equity inputs | Citi |
+|---|---|---|---|---|---|---|---|
+| pre-tax cost of debt | 5.9% | 5.9% | 5.9% | 5.9% | 7.1% | 5.9% | 7.8% |
+| WACC | 6.5% | 6.8% | 6.8% | 6.8% | 6.8% | 7.5% | 7.9% - 8.5% |
+| DCF $/share (perpetuity) | 9.15 - 18.08 | 8.39 - 16.09 | 8.24 - 15.71 | 8.20 - 15.61 | 8.27 - 15.79 | 6.71 - 12.14 | 10.60 - 14.80 |
+| DCF IoU | 0.47 | 0.55 | 0.56 | 0.57 | 0.56 | 0.19 | |
+
+The base WACC gap to Citi's midpoint narrowed from 195 bp to 172 bp, and the base DCF IoU rose from 0.41 to 0.47. The rules put Utz
+one bucket above the yield Citi used: Citi's 7.8% is above even our B yield (7.14%), consistent with a B-area rating. We did not
+move the thresholds to match, since one deal is not a calibration set. Scale is a crude stand-in for business risk; a deal with a
+public rating in its own filings (a credit agreement or 10-K risk factor that names it) should use that instead.
+
 ## Running it
 
 ```

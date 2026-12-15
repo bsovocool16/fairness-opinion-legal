@@ -159,3 +159,28 @@ def test_adjusted_beta_and_wacc_cases():
     assert BM.available_wacc_cases(co) == ["own_beta", "long_rf", "erp_high", "combined"]
     assert BM.available_wacc_cases({"target": {"price": {}}, "market": {}}) == ["erp_high"]
     assert BM.case_label("management+erp_high").startswith(BM.CASES["management"]) and "6.5%" in BM.case_label("management+erp_high")
+
+def _credit_co(rev, ebit, da, sbc, interest, debt, adj=None):
+    grid = [{"rating": r, "yield": y, "date": "2026-07-20", "series": f"S{r}"} for r, y in
+            (("AA", 0.048), ("A", 0.050), ("BBB", 0.054), ("BB", 0.061), ("B", 0.072), ("CCC", 0.11))]
+    t = {"ltm": {"values": {"revenue": rev, "ebit": ebit, "da": da, "sbc": sbc, "interest": interest}}, "balance": {"debt": debt}, "price": {}}
+    if adj: t["management"] = {"ltm_adj_ebitda": {"value": adj}}
+    return {"target": t, "market": {"credit_yields": {"grid": grid}}}
+
+def test_credit_rating_from_leverage_scale_and_coverage():
+    # fair business risk ($1-5bn revenue), 4.15x on management EBITDA less SBC: aggressive -> BB
+    cr = BM.credit_rating(_credit_co(1400, 50, 60, 16, 42, 842, adj=219))
+    assert cr["rating"] == "BB" and cr["yield"] == 0.061 and cr["lower"] == "B" and cr["lower_yield"] == 0.072 and round(cr["lev"], 2) == 4.15
+    assert cr["biz"] == "fair" and "less" in cr["ebitda_basis"]
+    # the same leverage at a weak (sub-$1bn) business is one bucket lower; low leverage at scale is investment grade
+    assert BM.credit_rating(_credit_co(800, 50, 60, 16, 42, 842, adj=219))["rating"] == "B"
+    assert BM.credit_rating(_credit_co(9000, 1500, 300, 0, 100, 1800))["rating"] == "A"
+    # interest coverage below 1.5x is CCC whatever the leverage; no market grid means no rating (book rate fallback)
+    assert BM.credit_rating(_credit_co(2000, 30, 20, 0, 40, 100))["rating"] == "CCC"
+    co = _credit_co(1400, 50, 60, 16, 42, 842, adj=219); co["market"] = {}
+    assert BM.credit_rating(co) is None
+    assert "lower_rating" not in BM.available_wacc_cases({**co, "target": {**co["target"], "price": {"beta_raw": 0.2}}})
+
+def test_wacc_cases_include_lower_rating_with_market_yields():
+    co = _credit_co(1400, 50, 60, 16, 42, 842, adj=219); co["target"]["price"] = {"beta_raw": 0.19}; co["market"]["long_rate"] = {"rate": 0.052}
+    assert BM.available_wacc_cases(co) == ["own_beta", "long_rf", "erp_high", "lower_rating", "combined"]
