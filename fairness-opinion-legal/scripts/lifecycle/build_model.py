@@ -602,7 +602,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
             pr.put(r, 11, f"=G{r}+H{r}-I{r}+J{r}", "mm"); pr.put(r, 12, round(v.get("revenue") or 0, 3), "mm"); pr.put(r, 13, round(v.get("ebit") or 0, 3), "mm"); pr.put(r, 14, round(v.get("da") or 0, 3), "mm")
             pr.put(r, 15, round((v.get("impairment") or 0) + (v.get("restructuring") or 0), 3), "mm"); pr.put(r, 16, round(v.get("sbc") or 0, 3), "mm")
             pr.put(r, 17, f"=M{r}+N{r}+O{r}" + (f"+P{r}" if case != "reported" else ""), "mm")
-            for c, den in ((18, "L"), (19, "Q")): pr.put(r, c, f"=IF(OR({den}{r}<=0,K{r}/{den}{r}>Assumptions!{reg['nm_cap'].split('!')[1]}),\"NM\",K{r}/{den}{r})", "x", align="right")
+            for c, den in ((18, "L"), (19, "Q")): pr.put(r, c, f"=IF({den}{r}<=0,\"NM\",IF(K{r}/{den}{r}>Assumptions!{reg['nm_cap'].split('!')[1]},\"NM\",K{r}/{den}{r}))", "x", align="right")   # nested IFs: LibreOffice evaluates every OR argument
             pr.ws.cell(row=r, column=21, value=f"{s_['form']} filed {s_['filed']} ({s_['acc']}): \"{d['quote'][:150]}\"; consideration {d['consideration']}; announced {d['announced']} ({d['announced_basis']})"
                        + ("; named by the user" if d.get("named_by_user") else "")).font = Font(size=8, color=GREY)
         pN = p0 + len(deals) - 1; r = pN + 1; pr.total(r, 2, 19); prow = {}
