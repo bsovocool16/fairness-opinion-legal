@@ -416,15 +416,22 @@ def build_pages(d, co, terms, val, date):
 
     def p_comps():
         s = d.slide("Selected Public Companies Analysis", "comps", f"Peers: {co['peer_basis']}")
-        cs = st.get("comps") or {}; tr = g("comps_target_row")[0]; peers = g("comps_table")
+        cs = st.get("comps") or {}; tr = g("comps_target_row")[0]; peers = [r_ for r_ in (g("comps_table") or []) if r_ and r_[0]]   # an empty placeholder row when there are no peers
+        nmult = len([r_ for r_ in peers if isinstance(r_[14], (int, float))])
         names = {"max": "Maximum", "75th": "75th percentile", "median": "Median", "mean": "Mean", "25th": "25th percentile", "min": "Minimum"}
         labels = ["Maximum", "75th percentile", "Median", "Mean", "25th percentile", "Minimum"]; stats = dict(zip(labels, g("comps_stats")))
-        want = [names[x] for x in cs.get("stats", ["75th", "median", "25th"])]
+        # Quartiles and a median of one or two numbers only repeat the peers: show summary statistics from three meaningful multiples up
+        want = [names[x] for x in cs.get("stats", ["75th", "median", "25th"])] if nmult >= 3 else []
+        how = b["comps"].split(": ", 1)[-1]; nm_names = [r_[0] for r_ in peers if not isinstance(r_[14], (int, float))]
+        thin = ([] if nmult >= 3 else
+                [f"Only {nmult} of {len(peers)} selected public {'company has' if len(peers) == 1 else 'companies have'} a meaningful EV / LTM EBITDA multiple"
+                 + (f" (NM: {', '.join(nm_names)})" if nm_names else "") + f", too few for summary statistics. Selected range: {how}."] if peers else
+                [f"No selected public companies were identified ({co['peer_basis']}). Selected range: {how}."])
         if cs.get("style") == "bars":           # peers charted by EV / LTM EBITDA, with the median and the Company beside them
             pts = sorted([(r_[0], r_[14]) for r_ in peers if isinstance(r_[14], (int, float))], key=lambda x: -x[1])
-            med = stats["Median"][14]; sv = tr[14] if isinstance(tr[14], (int, float)) else 0; first = cs.get("subject_first")
-            sl = f"{t['name']} (Unaffected)"; cats = ([sl] if first else []) + [n for n, _ in pts] + ["Median"] + ([] if first else [sl])
-            vals = ([sv] if first else []) + [v for _, v in pts] + [med] + ([] if first else [sv])
+            med = ["Median"] if want else []; sv = tr[14] if isinstance(tr[14], (int, float)) else 0; first = cs.get("subject_first")
+            sl = f"{t['name']} (Unaffected)"; cats = ([sl] if first else []) + [n for n, _ in pts] + med + ([] if first else [sl])
+            vals = ([sv] if first else []) + [v for _, v in pts] + [stats["Median"][14] for _ in med] + ([] if first else [sv])
             cd = CategoryChartData(); cd.categories = cats; cd.add_series("EV / LTM EBITDA", vals)
             gf = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, d.X(0.5), d.Y(1.75), d.X(8.8), d.Y(3.9), cd); ch = gf.chart
             d.text(s, 0.5, 1.45, 8.8, 0.3, "EV / LTM EBITDA", 11, True, st["title"]["color"])
@@ -444,10 +451,11 @@ def build_pages(d, co, terms, val, date):
             base = len(rows); rows += [[lab, "", mult(stats[lab][13]), mult(stats[lab][14]), mult(stats[lab][15]), pct(stats[lab][16])] for lab in want]
             if not top: rows += [subj]
             sr = tuple(range(base, base + len(want)))
+            if not peers: rows.insert(2 if top else 1, ["No selected public companies identified", "", "", "", "", ""])
             d.table(s, rows, 0.5, 1.5, 8.8, [4, 1.6, 1.3, 1.3, 1.3, 1.3], 9, bold_rows=sr + ((1,) if top else ()), shade_rows=sr, rowh=0.3)
         d.table(s, [["Implied value per share", ""], ["Selected EV / LTM EBITDA", f"{mult(g('comps_lo'))} – {mult(g('comps_hi'))}"], [f"{t['ticker']} LTM EBITDA ($mm)", mmf(g("h_ebitda_ltm"))],
                     ["Implied value per share", f"{money(R['comps']['low'])} – {money(R['comps']['high'])}"], ["Offer price", money(offer)]], 9.6, 1.5, 3.3, [2.2, 1.6], 10, bold_rows=(3,), rowh=0.4)
-        d.notes(s, ["Enterprise value = equity value (share price × shares outstanding) plus debt, noncontrolling interests and preferred, less cash. Market data as of " + co["as_of"] + "; balance sheets and LTM results from each company's latest SEC filings.",
+        d.notes(s, thin + ["Enterprise value = equity value (share price × shares outstanding) plus debt, noncontrolling interests and preferred, less cash. Market data as of " + co["as_of"] + "; balance sheets and LTM results from each company's latest SEC filings.",
                     "No company used in this analysis is identical to the Company. Multiples above the NM threshold or with negative denominators are shown as NM and excluded."], 6.1)
 
     def p_dcf():

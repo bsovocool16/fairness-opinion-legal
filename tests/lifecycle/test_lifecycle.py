@@ -145,3 +145,30 @@ def test_every_house_style_hands_off(deal, tmp_path, style):
     assert all("ILLUSTRATIVE" in p for p in pages), style
     flat = " ".join(text.split()); assert "Disclaimer" in flat and "Not prepared, reviewed or endorsed" in flat
     if style != "default": assert "no affiliation with or endorsement by" in " ".join(text.split())
+
+def _thin_fixture(tmp_path, kind):
+    """The fixture cut down to one peer whose multiples are all NM (negative EBIT, the live Utz/Medifast case), or to no peers."""
+    co = json.load(open(FIXTURE))
+    if kind == "one_nm": p = copy.deepcopy(co["peers"][0]); p["ltm"]["values"]["ebit"] = -50.0; co["peers"] = [p]
+    else: co["peers"] = []
+    f = tmp_path / f"{kind}.json"; f.write_text(json.dumps(co)); return f, co
+
+@needs_lo
+@pytest.mark.parametrize("kind,style", [("one_nm", "citi"), ("zero", "default")])
+def test_comps_page_with_one_or_no_peers(tmp_path, kind, style):
+    """One peer with no meaningful multiple, or no peers at all: the model has no formula errors (statistics show NM, not #VALUE!),
+    the chain runs to the end, and the comps page says why there are no summary statistics instead of a median of one."""
+    fx, co = _thin_fixture(tmp_path, kind); deal = tmp_path / "deal"
+    r = subprocess.run([sys.executable, str(LC / "ticker_to_proxy.py"), "run", "EXMP", str(deal), "--advisor", "Evercore Group L.L.C.", "--fixture", str(fx),
+                        "--opinion-date", "2026-11-20", "--house-style", style, "--force"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    v = json.load(open(deal / "lifecycle" / "valuation.json")); c = v["cells"]
+    assert v["errors"] == []
+    assert all(row[14] == "NM" and row[15] == "NM" for row in c["comps_stats"]["value"])
+    assert 0 < v["ranges"]["comps"]["low"] < v["ranges"]["comps"]["high"]
+    assert "judgment input" in v["assumption_basis"]["comps"]
+    page = next(p for p in (deal / "inputs" / "book.txt").read_text().split("-----PAGE-----") if "Selected Public Companies Analysis" in p and "Offer price" in p and "Judgment" not in p and "Summary" not in p)
+    flat = " ".join(page.split())
+    if kind == "one_nm": assert "Only 0 of 1 selected public company" in flat and f"NM: {co['peers'][0]['name']}" in flat
+    else: assert "No selected public companies were identified" in flat
+    assert "Median" not in flat and "percentile" not in flat

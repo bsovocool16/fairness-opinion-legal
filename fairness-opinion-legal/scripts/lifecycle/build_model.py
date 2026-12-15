@@ -175,8 +175,21 @@ def defaults(co, terms, case="reported"):
         if eb > 0 and 0 < ev / eb < 50: mults.append(ev / eb)
         dcaps.append(p["balance"]["debt"] / (p["balance"]["debt"] + mcap))
         if p["price"].get("beta_adj"): betas.append(p["price"]["beta_adj"])
-    med = statistics.median(mults) if mults else 10.0
+    # Fewer than three meaningful peer multiples cannot carry quartiles: bracket the median by +/-15%. With none at all, anchor on
+    # the target's own multiple at the unaffected price (or 10.0x when that is not meaningful either) and say so in the basis.
+    own = None; b = t["balance"]; eb_t = ebitda_of(LV, case) if case != "management" else t["management"]["ltm_adj_ebitda"]["value"]
+    if eb_t and eb_t > 0 and terms.get("unaffected_price"):
+        ev_t = float(terms["unaffected_price"]) * t["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (b.get("nci") or 0) + (b.get("preferred") or 0)
+        own = ev_t / eb_t if 0 < ev_t / eb_t < 50 else None
+    med = statistics.median(mults) if mults else (own or 10.0)
     lo, hi = (pctile(mults, 0.25), pctile(mults, 0.75)) if len(mults) >= 3 else (med * 0.85, med * 1.15)
+    nm = len(mults)
+    comps_basis = ("peer 25th-75th percentile EV / LTM EBITDA, rounded to 0.5x" if nm >= 3 else
+                   f"only {nm} peer(s) with a meaningful EV / LTM EBITDA multiple: the peer median +/-15%, rounded to 0.5x; judgment input, name peers with --peers" if nm else
+                   ("no peer has a meaningful EV / LTM EBITDA multiple: the target's own multiple at the unaffected price +/-15%, rounded to 0.5x; judgment input, name peers with --peers" if own else
+                    "no meaningful peer or target multiple: an illustrative 10.0x +/-15%, rounded to 0.5x; judgment input, name peers with --peers"))
+    exit_basis = ("peer median EV / LTM EBITDA, rounded to 0.5x" if nm else
+                  "the target's own EV / LTM EBITDA at the unaffected price, rounded to 0.5x (no meaningful peer multiple)" if own else "illustrative 10.0x (no meaningful peer or target multiple)")
     rf = co["market"]["risk_free"].get("rate") or 0.0425; rf_src = co["market"]["risk_free"]
     lr = co["market"].get("long_rate") or {}
     if "long_rf" in w and lr.get("rate"): rf, rf_src = lr["rate"], lr
@@ -193,7 +206,7 @@ def defaults(co, terms, case="reported"):
         kd = kd_book; kd_basis = "LTM interest expense / total debt (bounded rf + 0.5% to 12%); no market yields by rating were available"
     return {"growth": growth, "margin": [margin] * N_PROJ, "da": [da] * N_PROJ, "capex": [capex] * N_PROJ, "nwc": [nwc] * N_PROJ, "tax": [0.25] * N_PROJ,
             "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0,
-            "beta_src": 2 if "own_beta" in w else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": round(kd, 4), "credit": cr, "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
+            "beta_src": 2 if ("own_beta" in w or not peers) else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": round(kd, 4), "credit": cr, "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
             "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(med, 0.5), "exit_step": 1.0, "midyear": 1,
             "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0, "prem_lo": 0.25, "prem_hi": 0.45,
             "lbo_lev": 5.0, "lbo_rate": r2(rf + 0.04, 0.0025), "lbo_exit": r2(med, 0.5), "irr_lo": 0.20, "irr_hi": 0.25, "lbo_fees": 0.02, "hold": N_PROJ,
@@ -203,12 +216,17 @@ def defaults(co, terms, case="reported"):
                                  f"LTM EBITDA margin {ltm_m:.1%}, held flat: margins have risen (3-year average {avg_m:.1%})" if rising else f"3-year average EBITDA margin {avg_m:.1%} ({'EBIT + D&A + SBC' if case == 'ex_sbc' else 'EBIT + D&A'} over revenue)"),
                       "case": CASES[case], "da": "3-year average D&A / revenue", "capex": "3-year average capex / revenue",
                       "nwc": "latest fiscal year NWC (current assets less cash, less current liabilities excluding debt) / revenue",
-                      "tax": "U.S. federal 21% plus a blended state rate", "exit": "peer median EV / LTM EBITDA, rounded to 0.5x", "comps": "peer 25th-75th percentile EV / LTM EBITDA, rounded to 0.5x",
+                      "tax": "U.S. federal 21% plus a blended state rate", "exit": exit_basis, "comps": comps_basis,
                       "erp": ("upper end of commonly used long-horizon estimates (about 5% to 6.5%), judgment input" if "erp_high" in w else "long-horizon equity risk premium, judgment input"),
-                      "beta_src": "1 = peer median adjusted unlevered beta; 2 = the target's own (both on the WACC tab)",
+                      "beta_src": "1 = peer median adjusted unlevered beta; 2 = the target's own (both on the WACC tab)" + ("; no peers, so the target's own" if not peers else ""),
                       "debt_beta": "debt beta for a high-yield issuer, used when unlevering and relevering; judgment input",
                       "hy_lev": "debt / LTM EBITDA above which a company is treated as a high-yield issuer (no ratings data); judgment input", "kd": kd_basis, "dcap": "peer median debt / total capitalization, rounded to 5%",
                       "prem": "illustrative control-premium range, judgment input; replace with a premiums-paid study for the sector", "lbo": "judgment inputs typical of a sponsor financing"}}
+
+def nm_mult(r, den, cap):
+    """EV over a denominator, NM when the denominator is not positive or the multiple is above the cap. Nested IFs, not OR:
+    LibreOffice evaluates every OR argument, so a zero denominator would surface #DIV/0! through it."""
+    return f"=IF({den}{r}<=0,\"NM\",IF(J{r}/{den}{r}>{cap},\"NM\",J{r}/{den}{r}))"
 
 def build(co, terms, out, case="reported", fname="model.xlsx"):
     t = co["target"]; D = defaults(co, terms, case); peers = co["peers"]; reg = {}
@@ -384,16 +402,19 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
         cp.put(r, 10, f"=F{r}+G{r}-H{r}+I{r}", "mm"); cp.put(r, 11, round(v.get("revenue") or 0, 3), "mm"); cp.put(r, 12, round(v.get("ebit") or 0, 3), "mm"); cp.put(r, 13, round(v.get("da") or 0, 3), "mm")
         if case == "reported": cp.put(r, 14, f"=L{r}+M{r}", "mm")
         else: cp.put(r, 20, round(v.get("sbc") or 0, 3), "mm"); cp.put(r, 14, f"=L{r}+M{r}+T{r}", "mm")
-        for c, den in ((15, "K"), (16, "N"), (17, "L")): cp.put(r, c, f"=IF(OR({den}{r}<=0,J{r}/{den}{r}>Assumptions!{reg['nm_cap'].split('!')[1]}),\"NM\",J{r}/{den}{r})", "x", align="right")
+        for c, den in ((15, "K"), (16, "N"), (17, "L")): cp.put(r, c, nm_mult(r, den, "Assumptions!" + reg['nm_cap'].split('!')[1]), "x", align="right")
         cp.put(r, 18, f"=IFERROR(N{r}/K{r},\"\")", "pct")
-    rN = r0 + len(peers) - 1; r = rN + 1; cp.total(r, 2, 18)
+    if not peers:       # an empty row keeps every range below valid; its multiples show NM, so the statistics do too
+        for c, den in ((15, "K"), (16, "N"), (17, "L")): cp.put(r0, c, nm_mult(r0, den, "Assumptions!" + reg['nm_cap'].split('!')[1]), "x", align="right")
+    rN = r0 + max(len(peers), 1) - 1; r = rN + 1; cp.total(r, 2, 18)
     if case != "reported":
         cp.header(4, 20, 20); c = cp.ws.cell(row=4, column=20, value="LTM SBC (added back)"); c.alignment = Alignment(horizontal="center", wrap_text=True); cp.ws.column_dimensions["T"].width = 11
     stats = [("Maximum", "MAX({})"), ("75th percentile", "QUARTILE({},3)"), ("Median", "MEDIAN({})"), ("Mean", "AVERAGE({})"), ("25th percentile", "QUARTILE({},1)"), ("Minimum", "MIN({})")]
     srow = {}
     for name, f in stats:
         cp.label(r, name, bold=True)
-        for c in (15, 16, 17, 18): cp.put(r, c, "=" + f.format(f"{L(c)}{r0}:{L(c)}{rN}"), "x" if c < 18 else "pct", bold=True)
+        # NM when no peer has a numeric value in the column (MAX/MIN would show 0, QUARTILE/MEDIAN/AVERAGE would error)
+        for c in (15, 16, 17, 18): rg = f"{L(c)}{r0}:{L(c)}{rN}"; cp.put(r, c, f"=IF(COUNT({rg})=0,\"NM\"," + f.format(rg) + ")", "x" if c < 18 else "pct", bold=True, align="right")
         srow[name] = r; r += 1
     r += 1; cp.label(r, f"{t['name']} at the unaffected price (for reference; not in the statistics)", italic=True); rt = r
     cp.ws.cell(row=r, column=3, value=t["ticker"]).alignment = Alignment(horizontal="center")
@@ -437,7 +458,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     for j, p in enumerate(peers):
         r = 5 + j; cr = r0 + j
         wc.put(r, 2, f"=Comps!B{cr}"); wc.put(r, 3, f"=Comps!C{cr}", align="center"); beta_row(r, cr, p["price"])
-    wN = 5 + len(peers) - 1; r = wN + 1; wc.total(r, 2, 12)
+    wN = 5 + max(len(peers), 1) - 1; r = wN + 1; wc.total(r, 2, 12)
     wc.label(r, "Median", bold=True)
     for c in (4, 5, 9, 12): wc.put(r, c, f"=IFERROR(MEDIAN({L(c)}5:{L(c)}{wN}),\"\")", "pct" if c == 9 else "beta", bold=True)
     wmed = r; r += 1
@@ -718,7 +739,8 @@ def sanity(v):
         F.append(f"the target trades at {tm:.1f}x LTM EBITDA, outside the peers' {q1:.1f}x-{q3:.1f}x interquartile range: the peer set may not be comparable (name peers with --peers)")
     npeers = len([r for r in (g("comps_table") or []) if r and r[0]])
     if npeers < 3: F.append(f"only {npeers} peer(s): too few for a selected public companies analysis; name peers with --peers")
-    px = g("px_unaff"); intrinsic = [((g(f"ff_{k}_lo") or 0) + (g(f"ff_{k}_hi") or 0)) / 2 for k in ("comps", "dcf_pgr", "dcf_exit")]
+    n = lambda k: g(k) if isinstance(g(k), (int, float)) else 0
+    px = g("px_unaff"); intrinsic = [(n(f"ff_{k}_lo") + n(f"ff_{k}_hi")) / 2 for k in ("comps", "dcf_pgr", "dcf_exit")]
     if isinstance(px, (int, float)) and px > 0:
         far = [m for m in intrinsic if abs(m / px - 1) > 0.30]
         rg, rx = g("rdcf_g"), g("rdcf_x")
