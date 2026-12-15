@@ -15,6 +15,7 @@ Sources, all public and keyless:
   SEC EDGAR company browse by SIC     peer candidates (same SIC, has a ticker, revenue within 0.2x-5x), unless --peers is given
   Yahoo Finance chart API, Stooq CSV  daily closes, five years, for the price, the 52-week range and the 5-year weekly adjusted beta vs the S&P 500
   FRED DGS10                          10-year Treasury yield, the risk-free rate
+  FRED ICE BofA effective yields      U.S. corporate bond yields by rating (AA to CCC), the market cost of debt for the target's implied rating
 
 Every number carries its source (tag, form, period, filed date) so the model's Historicals tab can show it. A field that cannot
 be found is null with a note; later stages flag it rather than guess. EDGAR requests send the profile's SEC contact identity."""
@@ -259,6 +260,23 @@ def risk_free(as_of):
     except Exception as e:
         return {"rate": None, "date": None, "source": f"FRED unavailable ({fred_err}); ^TNX unavailable ({e}); set the risk-free rate on the Assumptions tab"}
 
+# ICE BofA U.S. corporate and high-yield index effective yields by rating bucket, on FRED
+ICE_BOFA = (("AA", "BAMLC0A2CAAEY"), ("A", "BAMLC0A3CAEY"), ("BBB", "BAMLC0A4CBBBEY"), ("BB", "BAMLH0A1HYBBEY"), ("B", "BAMLH0A2HYBEY"), ("CCC", "BAMLH0A3HYCEY"))
+
+def credit_yields(as_of):
+    """What new debt cost on as_of for each rating bucket: the ICE BofA index effective yield (yield to worst of the bonds in
+    the index), last value on or before as_of. The model picks the bucket for the target's implied rating. Empty grid if FRED is unreachable."""
+    grid, missing = [], []
+    for rating, sid in ICE_BOFA:
+        try:   # no browser User-Agent: FRED stalls a bare "Mozilla/5.0" from a non-browser client. One missing bucket does not sink the rest
+            r = get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": sid, "cosd": (datetime.date.fromisoformat(as_of) - datetime.timedelta(days=20)).isoformat(), "coed": as_of}, gap=0.3, tries=3, timeout=60)
+            rows = [(d, float(v)) for d, v in list(csv.reader(io.StringIO(r.text)))[1:] if v not in (".", "") and d <= as_of]
+            d, v = rows[-1]; grid.append({"rating": rating, "yield": round(v / 100, 5), "date": d, "series": sid})
+        except Exception as e: missing.append(f"{rating} ({str(e)[:120]})")
+    src = "ICE BofA US Corporate and High Yield index effective yields by rating (FRED)"
+    if missing: src += "; unavailable: " + ", ".join(missing) + (" (the cost of debt falls back to LTM interest / debt)" if not grid else "")
+    return {"grid": grid, "source": src}
+
 # ---- companies -----------------------------------------------------------------------------------------------------
 def ticker_map():
     j = sec_json("https://www.sec.gov/files/company_tickers.json")
@@ -361,7 +379,7 @@ def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None):
             chosen = sorted(chosen + pick_peers(tgt, more, mkt, as_of, max_peers - len(chosen), log), key=lambda p: abs(math.log(p["ltm"]["values"]["revenue"] / tgt["ltm"]["values"]["revenue"])))
             basis = f"SIC industry group {str(tgt['sic'])[:3]}x (own code {tgt['sic']} {tgt['sic_description']} had fewer than three), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
     doc = {"schema": SCHEMAS["company"], "as_of": as_of, "units": "$ in millions, shares in millions, per-share in $", "target": tgt,
-           "peers": chosen, "peer_basis": basis, "market": {"risk_free": risk_free(as_of), "long_rate": long_rate(as_of), "index": "S&P 500 (^GSPC)"}}
+           "peers": chosen, "peer_basis": basis, "market": {"risk_free": risk_free(as_of), "long_rate": long_rate(as_of), "credit_yields": credit_yields(as_of), "index": "S&P 500 (^GSPC)"}}
     p = save(doc, Path(out) / "company.json"); log(f"wrote {p} ({len(chosen)} peers)"); return doc
 
 if __name__ == "__main__":

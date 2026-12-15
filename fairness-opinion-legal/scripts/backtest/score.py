@@ -187,7 +187,7 @@ def score(spec, bt):
             cv = {"ranges": c["ranges"], "cells": c["cells"], "peers": val.get("peers")}
             vs = valuation_stage(truth, cv, spec["offer_price"]); pj = projections_stage(truth, cv)
             card["cases"][k] = {"label": c["label"], "ltm_ebitda": cell(cv, "h_ebitda_ltm"), "wacc": cell(cv, "wacc"), "summary": vs["summary"],
-                                **{x: cell(cv, x) for x in ("rf", "erp", "beta_u", "beta_l", "ke")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
+                                **{x: cell(cv, x) for x in ("rf", "erp", "beta_u", "beta_l", "ke", "kd", "kd_book")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
                                 "analyses": {a: {x: v.get(x) for x in ("blind", "actual", "iou", "midpoint_error", "offer_side_agrees")} for a, v in vs["analyses"].items() if v.get("built_by_pipeline")},
                                 "ebitda_mape": pj.get("ebitda_mape"), "revenue_mape": pj.get("revenue_mape")}
     card["bottom_line"]["agrees"] = card["bottom_line"]["blind_supported"] == card["bottom_line"]["actual_supported"]
@@ -247,7 +247,7 @@ def markdown(c):
             ks = [wk[0].split("+")[0]] + wk
             table(f"## Discount-rate judgment calls (on the {ks[0]} EBITDA case)", ks, ["base WACC"] + [k.split("+")[1] for k in wk],
                   [("risk-free rate", lambda x: pc(x.get("rf"), 2)), ("equity risk premium", lambda x: pc(x.get("erp"))), ("unlevered beta", lambda x: f(x.get("beta_u"))),
-                   ("relevered beta", lambda x: f(x.get("beta_l"))), ("cost of equity", lambda x: pc(x.get("ke"))), ("WACC", lambda x: pc(x["wacc"])),
+                   ("relevered beta", lambda x: f(x.get("beta_l"))), ("cost of equity", lambda x: pc(x.get("ke"))), ("pre-tax cost of debt", lambda x: pc(x.get("kd"))), ("WACC", lambda x: pc(x["wacc"])),
                    ("WACC gap to the advisor's midpoint (bp)", lambda x: f"{x['wacc_gap_bp']:+d}" if isinstance(x.get("wacc_gap_bp"), int) else "–")])
     d = c["deck"]; L += ["", "## Deck", ""]
     L += [f"Analyses: precision {f(d.get('precision'))}, recall {f(d.get('recall'))}; missing {', '.join(d.get('missing', [])) or 'none'}; extra {', '.join(d.get('extra', [])) or 'none'}." if "recall" in d else d.get("status", "")]
