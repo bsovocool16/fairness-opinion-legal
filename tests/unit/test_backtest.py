@@ -130,6 +130,22 @@ def test_bundled_price_cache_stops_at_cutoff():
     last = datetime.datetime.fromtimestamp(j["chart"]["result"][0]["timestamp"][-1], datetime.timezone.utc).date().isoformat()
     assert last <= "2026-07-20"
 
+def test_bundled_targets_are_pre_cutoff_and_cited():
+    spec = BT.load_spec(SCRIPTS.parent / "examples" / "backtest" / "utz.json"); A = spec["assisted"]["targets"]
+    assert A["source_filed"] <= spec["cutoff"]
+    raw = json.loads((Path(spec["_dir"]) / A["file"]).read_text())
+    assert all(it["date"] < spec["cutoff"] and it["source"] for it in raw["items"])
+    got = FC.analyst_targets(Path(spec["_dir"]) / A["file"], spec["cutoff"])
+    assert {it["firm"]: it["target"] for it in got["items"]} == {"RBC Capital Markets": 15.0, "BTIG": 10.0, "Barclays": 10.0, "UBS": 8.0}
+    assert ".." not in got["basis"]
+
+def test_assisted_refuses_targets_after_cutoff(tmp_path, monkeypatch):
+    spec = BT.load_spec(SCRIPTS.parent / "examples" / "backtest" / "utz.json")
+    late = tmp_path / "t.json"; late.write_text(json.dumps([{"firm": "Late", "date": "2026-07-21", "target": 14.25, "source": "x"}]))
+    spec["assisted"]["targets"]["file"] = str(late)
+    monkeypatch.setattr(BT.subprocess, "run", lambda *a, **k: pytest.fail("ran the lifecycle"))
+    with pytest.raises(SystemExit, match="after the cutoff"): BT.blind(spec, tmp_path, assisted=True)
+
 # ---- EBITDA judgment cases and the earnings release ---------------------------------------------------------------------
 import earnings_release as ER, build_model as BM
 

@@ -26,7 +26,7 @@ def load_spec(p):
 
 def blind(spec, bt, precedents=False, price_cache=None, assisted=False):
     """The lifecycle as of the cutoff, with the deal's real signing terms, into <bt>/blind/. Auto mode takes no judgment input;
-    assisted mode adds the spec's `assisted` inputs (peers), each of which must cite a source filed before the cutoff."""
+    assisted mode adds the spec's `assisted` inputs (peers, analyst price targets), each of which must cite a source filed before the cutoff."""
     out = Path(bt) / "blind"; out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     pc = price_cache or spec.get("price_cache")
@@ -45,6 +45,11 @@ def blind(spec, bt, precedents=False, price_cache=None, assisted=False):
         for k, v in A.items():
             if (v.get("source_filed") or "9999") > spec["cutoff"]: raise SystemExit(f"assisted input {k} cites a source filed {v.get('source_filed')}, after the cutoff")
         if A.get("peers"): cmd += ["--peers", ",".join(A["peers"]["tickers"])]
+        if A.get("targets"):
+            tf = Path(A["targets"]["file"]); tf = tf if tf.is_absolute() else Path(spec["_dir"]) / tf
+            if any(it["date"] > spec["cutoff"] for it in (lambda r: r["items"] if isinstance(r, dict) else r)(json.loads(tf.read_text()))):
+                raise SystemExit(f"assisted targets file {tf} holds a target dated after the cutoff")
+            cmd += ["--targets", str(tf)]
     if spec.get("force_letter", True): cmd.append("--force")      # the letter must be written even when our ranges disagree; that is a result
     print("$", " ".join(cmd)); r = subprocess.run(cmd, env=env)
     if precedents and r.returncode == 0:
@@ -112,7 +117,7 @@ def audit(spec, bt):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("cmd", choices=["blind", "seal", "audit", "score", "all"]); ap.add_argument("spec"); ap.add_argument("bt")
     ap.add_argument("--precedents", action="store_true", help="also run the precedent search (before the opinion date) on the blind deal folder")
-    ap.add_argument("--assisted", action="store_true", help="add the spec's pre-cutoff judgment inputs (peers)")
+    ap.add_argument("--assisted", action="store_true", help="add the spec's pre-cutoff judgment inputs (peers, analyst targets)")
     ap.add_argument("--price-cache", help="directory of yahoo_<SYMBOL>*.json chart files (overrides the spec's price_cache)")
     a = ap.parse_args(); spec = load_spec(a.spec)
     import record, score

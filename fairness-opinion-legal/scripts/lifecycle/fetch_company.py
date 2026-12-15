@@ -361,7 +361,7 @@ def analyst_targets(path, as_of, window_days=120):
         if lo <= it["date"] <= as_of and (it["firm"] not in latest or it["date"] > latest[it["firm"]]["date"]): latest[it["firm"]] = it
     kept = sorted(latest.values(), key=lambda x: x["date"])
     return {"items": kept, "window": [lo, as_of], "dropped": len(items) - len(kept),
-            "basis": f"{len(kept)} price targets published {kept[0]['date'] if kept else lo} to {kept[-1]['date'] if kept else as_of} (latest per firm, {window_days} days to {as_of}), from {path if not isinstance(raw, dict) else raw.get('source', path)}."}
+            "basis": f"{len(kept)} price targets published {kept[0]['date'] if kept else lo} to {kept[-1]['date'] if kept else as_of} (latest per firm, {window_days} days to {as_of}), from {(str(path) if not isinstance(raw, dict) else raw.get('source', str(path))).rstrip('.')}."}
 
 def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None, precedents=True, precedent_file=None, targets_file=None, precedent_years=10):
     as_of = as_of or datetime.date.today().isoformat(); ticker = ticker.upper()

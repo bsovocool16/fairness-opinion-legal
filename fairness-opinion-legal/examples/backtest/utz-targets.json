@@ -1,0 +1,53 @@
+{
+ "source": "S&P Capital IQ Pro, Utz Brands news (MT Newswires, Dow Jones), headlines published on or before 2026-07-19; read 2026-12-15. Only pre-cutoff headlines are recorded here.",
+ "items": [
+  {
+   "firm": "UBS",
+   "date": "2026-01-14",
+   "target": 11.0,
+   "source": "S&P Capital IQ Pro news, MT Newswires, 2026-01-14: \"UBS Adjusts Price Target on UTZ Brands to $11 From $11.5, Maintains Neutral Rating\""
+  },
+  {
+   "firm": "RBC Capital Markets",
+   "date": "2026-01-20",
+   "target": 17.0,
+   "source": "S&P Capital IQ Pro news, MT Newswires, 2026-01-20: \"RBC Cuts Price Target on UTZ Brands to $17 From $20, Keeps Outperform Rating\""
+  },
+  {
+   "firm": "UBS",
+   "date": "2026-02-13",
+   "target": 10.0,
+   "source": "S&P Capital IQ Pro news, MT Newswires, 2026-02-13: \"UBS Adjusts UTZ Brands Price Target to $10 From $11, Maintains Neutral Rating\""
+  },
+  {
+   "firm": "UBS",
+   "date": "2026-04-07",
+   "target": 8.5,
+   "source": "S&P Capital IQ Pro news, MT Newswires, 2026-04-07: \"UBS Adjusts UTZ Brands Price Target to $8.50 From $10, Maintains Neutral Rating\""
+  },
+  {
+   "firm": "RBC Capital Markets",
+   "date": "2026-04-09",
+   "target": 15.0,
+   "source": "S&P Capital IQ Pro news, MT Newswires, 2026-04-09: \"RBC Cuts Price Target on UTZ Brands to $15 From $17, Keeps Outperform Rating\""
+  },
+  {
+   "firm": "BTIG",
+   "date": "2026-04-14",
+   "target": 10.0,
+   "source": "S&P Capital IQ Pro news, Dow Jones, 2026-04-14: \"Utz Brands Price Target Announced at $10.00/Share by BTIG\""
+  },
+  {
+   "firm": "Barclays",
+   "date": "2026-04-15",
+   "target": 10.0,
+   "source": "S&P Capital IQ Pro news, Dow Jones, 2026-04-15: \"Utz Brands Price Target Cut to $10.00/Share From $12.00 by Barclays\""
+  },
+  {
+   "firm": "UBS",
+   "date": "2026-07-16",
+   "target": 8.0,
+   "source": "S&P Capital IQ Pro news, Dow Jones, 2026-07-16: \"Utz Brands Price Target Cut to $8.00/Share From $8.50 by UBS\""
+  }
+ ]
+}
