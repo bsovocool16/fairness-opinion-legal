@@ -200,7 +200,7 @@ def score(spec, bt):
             cv = {"ranges": c["ranges"], "cells": c["cells"], "peers": val.get("peers")}
             vs = valuation_stage(truth, cv, spec["offer_price"]); pj = projections_stage(truth, cv)
             card["cases"][k] = {"label": c["label"], "ltm_ebitda": cell(cv, "h_ebitda_ltm"), "wacc": cell(cv, "wacc"), "summary": vs["summary"],
-                                **{x: cell(cv, x) for x in ("rf", "erp", "size", "beta_u", "beta_l", "ke", "kd", "kd_book")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
+                                **{x: cell(cv, x) for x in ("rf", "erp", "size", "beta_u", "beta_l", "ke", "kd", "kd_book", "comps_lo", "comps_hi", "exit_mid")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
                                 "analyses": {a: {x: v.get(x) for x in ("blind", "actual", "iou", "midpoint_error", "offer_side_agrees")} for a, v in vs["analyses"].items() if v.get("built_by_pipeline")},
                                 "ebitda_mape": pj.get("ebitda_mape"), "revenue_mape": pj.get("revenue_mape")}
     card["bottom_line"]["agrees"] = card["bottom_line"]["blind_supported"] == card["bottom_line"]["actual_supported"]
@@ -255,13 +255,18 @@ def markdown(c):
         ks = [k for k in C if "+" not in k]
         table("## EBITDA judgment calls (one model per definition)", ks, ks,
               [("LTM EBITDA", lambda x: f(x["ltm_ebitda"])), ("WACC", lambda x: pc(x["wacc"])), ("projected EBITDA vs management, mean abs error", lambda x: f(x["ebitda_mape"], True))])
-        wk = [k for k in C if "+" in k]
+        wk = [k for k in C if "+" in k and not k.endswith("+peer_multiples")]
         if wk:
             ks = [wk[0].split("+")[0]] + wk
             table(f"## Discount-rate judgment calls (on the {ks[0]} EBITDA case)", ks, ["base WACC"] + [k.split("+")[1] for k in wk],
                   [("risk-free rate", lambda x: pc(x.get("rf"), 2)), ("equity risk premium", lambda x: pc(x.get("erp"))), ("unlevered beta", lambda x: f(x.get("beta_u"))),
                    ("relevered beta", lambda x: f(x.get("beta_l"))), ("cost of equity", lambda x: pc(x.get("ke"))), ("pre-tax cost of debt", lambda x: pc(x.get("kd"))), ("WACC", lambda x: pc(x["wacc"])),
                    ("WACC gap to the advisor's midpoint (bp)", lambda x: f"{x['wacc_gap_bp']:+d}" if isinstance(x.get("wacc_gap_bp"), int) else "–")])
+        pm = [k for k in C if k.endswith("+peer_multiples")]
+        if pm:
+            ks = [pm[0].split("+")[0]] + pm
+            table("## Trading-multiple judgment call (anchored to the target's own multiple vs peers alone)", ks, ["anchored (base)", "peers alone"],
+                  [("selected EV / LTM EBITDA", lambda x: f"{f(x.get('comps_lo'))}x – {f(x.get('comps_hi'))}x"), ("exit multiple", lambda x: f"{f(x.get('exit_mid'))}x")])
     d = c["deck"]; L += ["", "## Deck", ""]
     L += [f"Analyses: precision {f(d.get('precision'))}, recall {f(d.get('recall'))}; missing {', '.join(d.get('missing', [])) or 'none'}; extra {', '.join(d.get('extra', [])) or 'none'}." if "recall" in d else d.get("status", "")]
     lt = c["letter"]; L += ["", "## Opinion letter", ""]
