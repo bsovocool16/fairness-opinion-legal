@@ -382,7 +382,7 @@ def cover_classes(rec, sub, cik, as_of, log=print):
     classes = [(c or "common", v / 1e6) for c, v, _ in rows]
     rec["shares_out_mm"] = total
     rec["shares_source"] = {"tag": "dei:EntityCommonStockSharesOutstanding", "as_of": d, "accn": lp[1], "form": "10-Q/10-K cover", "filed": lp[0],
-                            "basis": "shares on the latest cover page" + (f", all classes: {', '.join(f'{c.split(':')[-1]} {v:,.1f}' for c, v in classes)}" if len(classes) > 1 else ""),
+                            "basis": "shares on the latest cover page" + (", all classes: " + ", ".join(f"{c.split(':')[-1]} {v:,.1f}" for c, v in classes) if len(classes) > 1 else ""),
                             "classes": classes, "url": url}
     if old and abs(old / total - 1) > 0.05:
         log(f"  shares: cover page of {lp[0]} gives {total:,.1f}mm (company facts had {old:,.1f}mm as of {olds.get('as_of')})")
