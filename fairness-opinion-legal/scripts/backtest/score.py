@@ -72,7 +72,7 @@ def fetch_stage(truth, co, terms, val, spec):
     errs = [abs(m["error"]) for y in hist.values() for m in y.values() if m["error"] is not None]
     out["historicals_mape"] = r4(statistics.fmean(errs)) if errs else None
     lt = (truth.get("projections") or {}).get("ltm_adj_ebitda"); bl = cell(val, "h_ebitda_ltm")
-    out["ltm_ebitda"] = {"blind": bl, "actual_adjusted": lt, "error": pct(bl, lt), "note": "advisor's figure is Adjusted EBITDA; ours is reported EBIT + D&A"}
+    out["ltm_ebitda"] = {"blind": bl, "actual_adjusted": lt, "error": pct(bl, lt), "note": "advisor's figure is Adjusted EBITDA; ours is the base case's: " + ("management's Adjusted EBITDA" if val.get("base_case") == "management" else "reported EBIT + D&A"), "base_case": val.get("base_case") or "reported"}
     man = truth.get("manual") or {}
     for k, ours in (("fd_shares_mm", cell(val, "shares")), ("net_debt_mm", None if cell(val, "debt") is None else cell(val, "debt") - (cell(val, "cash") or 0))):
         if k in man: out[k] = {"blind": ours, "actual": man[k].get("value"), "error": pct(ours, man[k].get("value")), "source": man[k].get("source")}
@@ -192,14 +192,15 @@ def score(spec, bt):
             "valuation": valuation_stage(truth, val, spec["offer_price"]), "deck": deck_stage(truth, deck),
             "letter": letter_stage(read(S / "opinion_letter.txt"), read(lc / "opinion_letter.txt"), names, spec.get("regime")),
             "section": section_stage(read(S / "section.txt"), read(B / "draft" / "section.txt"), names, truth),
-            "bottom_line": {"blind_supported": (letter or {}).get("supported"), "actual_supported": spec.get("actual_fair", True)}}
+            "bottom_line": {"blind_supported": (letter or {}).get("supported"), "actual_supported": spec.get("actual_fair", True)},
+            "data_warnings": (val or {}).get("data_warnings") or []}
     if len((val or {}).get("cases") or {}) > 1:      # the EBITDA judgment calls, each its own workbook, each scored the same way
         card["cases"] = {}
         for k, c in val["cases"].items():
             cv = {"ranges": c["ranges"], "cells": c["cells"], "peers": val.get("peers")}
             vs = valuation_stage(truth, cv, spec["offer_price"]); pj = projections_stage(truth, cv)
             card["cases"][k] = {"label": c["label"], "ltm_ebitda": cell(cv, "h_ebitda_ltm"), "wacc": cell(cv, "wacc"), "summary": vs["summary"],
-                                **{x: cell(cv, x) for x in ("rf", "erp", "beta_u", "beta_l", "ke", "kd", "kd_book")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
+                                **{x: cell(cv, x) for x in ("rf", "erp", "size", "beta_u", "beta_l", "ke", "kd", "kd_book")}, "wacc_gap_bp": (vs["params"].get("wacc") or {}).get("gap_bp"),
                                 "analyses": {a: {x: v.get(x) for x in ("blind", "actual", "iou", "midpoint_error", "offer_side_agrees")} for a, v in vs["analyses"].items() if v.get("built_by_pipeline")},
                                 "ebitda_mape": pj.get("ebitda_mape"), "revenue_mape": pj.get("revenue_mape")}
     card["bottom_line"]["agrees"] = card["bottom_line"]["blind_supported"] == card["bottom_line"]["actual_supported"]
@@ -221,7 +222,7 @@ def markdown(c):
                            f"| unaffected price ({fe['unaffected_price']['date_blind']} vs {fe['unaffected_price']['date_actual']}) | {f(fe['unaffected_price']['blind'])} | {f(fe['unaffected_price']['actual'])} | {f(fe['unaffected_price']['error'], True)} |"]
     for y, row in sorted(fe["historicals"].items()):
         for k, m in row.items(): L.append(f"| FY{y} {k} | {f(m['blind'])} | {f(m['actual'])} | {f(m['error'], True)} |")
-    L.append(f"| LTM EBITDA (ours reported, filed adjusted) | {f(fe['ltm_ebitda']['blind'])} | {f(fe['ltm_ebitda']['actual_adjusted'])} | {f(fe['ltm_ebitda']['error'], True)} |")
+    L.append(f"| LTM EBITDA (ours {'management adjusted' if fe['ltm_ebitda'].get('base_case') == 'management' else 'reported'}, filed adjusted) | {f(fe['ltm_ebitda']['blind'])} | {f(fe['ltm_ebitda']['actual_adjusted'])} | {f(fe['ltm_ebitda']['error'], True)} |")
     for k in ("fd_shares_mm", "net_debt_mm"):
         if k in fe: L.append(f"| {k} | {f(fe[k]['blind'])} | {f(fe[k]['actual'])} | {f(fe[k]['error'], True)} |")
     pj = c["projections"]; L += ["", "## Projections (ours derived from history; filed = management's)", ""]
@@ -267,5 +268,6 @@ def markdown(c):
     L += [f"Filed letter's phrases carried {f(lt.get('filed_phrases_carried'))}; our phrases found in the filed letter {f(lt.get('blind_phrases_in_filed'))}; words {lt['words']['blind']} vs {lt['words']['filed']}; elements missing: {', '.join(lt['elements_missing']) or 'none'}." if "words" in lt else lt.get("status", "")]
     se = c["section"]; L += ["", "## Proxy section", ""]
     L += [f"Filed section's phrases carried {f(se['filed_phrases_carried'])}; analyses presented precision {f(se['analyses_presented']['precision'])}, recall {f(se['analyses_presented']['recall'])}; length ratio {se['length_ratio']}." if "length_ratio" in se else se.get("status", "")]
+    if c.get("data_warnings"): L += ["", "## Data warnings (the fetch could not read or does not trust these)", ""] + [f"- {w}" for w in c["data_warnings"]]
     b = c["bottom_line"]; L += ["", "## Bottom line", "", f"Blind letter supports fairness: {f(b['blind_supported'])}; filed: {f(b['actual_supported'])}; agree: {f(b['agrees'])}.", ""]
     return "\n".join(L)

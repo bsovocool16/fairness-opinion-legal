@@ -220,3 +220,37 @@ pre-cutoff headline in the feed gives their targets, so Citi likely had one or t
 luck (the high and low happen to be firms with headlines). On another deal the feed may miss the extreme targets; treat a
 sparse feed as a reason to widen the window, not as a match. The source is a licensed terminal, so the pipeline still takes
 targets only from a user-supplied file.
+
+## Sixth run: making the pipeline generalize beyond Utz (2026-12-16)
+
+The held-out check of 0.6.0 on Baldwin (BWIN, Perella), Paya/Priority (PRTH, Barclays) and Surgery Partners (SGRY, Moelis)
+found that part of the Utz work did not travel. The Adjusted EBITDA reader only knew Utz's wording and found nothing on the
+other three, without saying so; Baldwin's share count was from 2020 and its debt was read as $16mm against $137mm of interest;
+SIC peers were poor everywhere; and the cost of capital was low on every deal. 0.7.0 fixes each with a general, documented
+method (see lifecycle.md) and nothing tuned to a deal: a table-driven Adjusted EBITDA reader with an LTM roll-forward and a
+data warning when it finds nothing; share counts summed over every class from the filing instance, with an Up-C test that
+compares the class split to NCI; more debt tags and an interest-versus-debt check; management's Adjusted EBITDA as the base case
+when found; 10-K text-similarity peers; and the published CRSP decile size premium in the cost of equity.
+
+Each fix was scored on all four deals, auto mode, as the mean IoU of comps, precedents and DCF (an analysis the bank ran and
+we did not build counts as 0):
+
+| version | UTZ | BWIN | PRTH | SGRY | mean |
+|---|---|---|---|---|---|
+| 0.6.0 (frozen held-out run) | 0.29 | 0.05 | 0.01 | 0.38 | 0.19 |
+| 0.7.0, all fixes (end to end) | 0.21 | 0.33 | 0.02 | 0.31 | 0.22 |
+
+Stepwise, rescoring the frozen runs with one fix added at a time: EBITDA reader, shares and debt 0.175; plus the size premium
+0.220; plus text peers 0.197. The assisted runs (UTZ, BWIN, SGRY with their proxy peer lists and targets) go from 0.13 to 0.26.
+Read the per-deal changes with care. Utz fell because 0.6.0's comps leaned on one SIC peer and the target's own multiple,
+which is circular and happened to land on Citi's range. Surgery Partners fell because its 0.6.0 DCF match (0.90) came from two
+errors cancelling. The WACC gap to the bank narrowed on all four deals (UTZ -99bp, BWIN -123bp, PRTH -292bp, SGRY -257bp,
+from -167 to -343bp before the size premium and the reader fixes).
+
+Text peers are a mixed result and are kept for a stated reason. They lowered per-share IoU on UTZ and BWIN, but moved the comps
+multiple midpoint closer to the bank's on three of four deals (BWIN 63% off to 25%, PRTH 111% to 44%, SGRY 10% to 5%) and
+overlap a little more with the bank's list (Jaccard UTZ 0 to 0.08, BWIN 0 to 0.10). Paya/Priority stays near zero: high leverage
+magnifies the multiple and WACC gaps, and the letter still says not fair. It was not chased, to avoid fitting one deal.
+
+These four deals have now informed development, so they are no longer a clean test. Final validation needs a fresh held-out set
+announced after the drafter's cutoff and not looked at during this work (candidates: PAG, BMBL).

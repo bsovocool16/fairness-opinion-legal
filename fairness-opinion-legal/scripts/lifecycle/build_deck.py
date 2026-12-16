@@ -560,7 +560,8 @@ def build_pages(d, co, terms, val, date):
     def p_ebitda_cases():
         s = d.slide("EBITDA Definition: Judgment Calls", None, "Implied value per share under each EBITDA definition; the base case is the first column")
         short = {"reported": "Reported (SBC as a cash cost)", "ex_sbc": "SBC added back", "management": "Management adjusted"}
-        ks = [k for k in ("reported", "ex_sbc", "management") if k in ecases]; cv = lambda k, c: ccell(ecases, k, c)
+        b0 = val.get("base_case") or "reported"
+        ks = [b0] + [k for k in ("reported", "ex_sbc", "management") if k in ecases and k != b0]; cv = lambda k, c: ccell(ecases, k, c)
         rows = [[""] + [short[k] for k in ks], ["LTM EBITDA ($mm)"] + [mmf(cv(k, "h_ebitda_ltm")) for k in ks],
                 [f"{t['name']} EV / LTM EBITDA at the unaffected price"] + [mult(cv(k, "tgt_ev_ltm_ebitda_unaff")) for k in ks],
                 ["Selected EV / LTM EBITDA multiples"] + [f"{mult(cv(k, 'comps_lo'))}–{mult(cv(k, 'comps_hi'))}" for k in ks], ["WACC (midpoint)"] + [pct(cv(k, "wacc")) for k in ks],
@@ -575,14 +576,15 @@ def build_pages(d, co, terms, val, date):
     def p_wacc_cases():
         base = wks[0].split("+")[0]; ks = [base] + wks
         s = d.slide("Discount Rate: Judgment Calls", None, f"Implied value per share as each WACC input changes; EBITDA on the {base.replace('_', ' ')} basis throughout")
-        short = {"own_beta": "Target's own beta", "long_rf": "Long-bond risk-free", "erp_high": "ERP 6.5%", "lower_rating": "Rating one lower", "combined": "All three equity inputs"}
+        short = {"own_beta": "Target's own beta", "long_rf": "Long-bond risk-free", "erp_high": "ERP 6.5%", "lower_rating": "Rating one lower", "no_size": "No size premium", "combined": "All three equity inputs"}
         cv = lambda k, c: ccell(allc, k, c)
         rows = [[""] + ["Base WACC"] + [short[k.split("+")[1]] for k in wks], ["Risk-free rate"] + [pct(cv(k, "rf"), 2) for k in ks], ["Equity risk premium"] + [pct(cv(k, "erp")) for k in ks],
                 ["Unlevered beta"] + [beta(cv(k, "beta_u")) for k in ks], ["Relevered beta"] + [beta(cv(k, "beta_l")) for k in ks],
-                ["Cost of equity"] + [pct(cv(k, "ke")) for k in ks], ["Pre-tax cost of debt"] + [pct(cv(k, "kd")) for k in ks], ["WACC (midpoint)"] + [pct(cv(k, "wacc")) for k in ks],
+                ["Size premium"] + [pct(cv(k, "size")) for k in ks], ["Cost of equity"] + [pct(cv(k, "ke")) for k in ks], ["Pre-tax cost of debt"] + [pct(cv(k, "kd")) for k in ks], ["WACC (midpoint)"] + [pct(cv(k, "wacc")) for k in ks],
                 ["Discounted Cash Flow Analysis — perpetuity growth"] + [crng(allc, k, "dcf_pgr") for k in ks], ["Discounted Cash Flow Analysis — exit multiple"] + [crng(allc, k, "dcf_exit") for k in ks],
                 ["Offer price per share"] + [money(offer)] * len(ks)]
-        d.table(s, rows, 0.5, 1.6, 12.3, [12.3 - 1.6 * len(ks)] + [1.6] * len(ks), 10 if len(ks) <= 6 else 9, bold_rows=(7, len(rows) - 1), rowh=0.34)
+        cw = min(1.6, 8.6 / len(ks))
+        d.table(s, rows, 0.5, 1.6, 12.3, [12.3 - cw * len(ks)] + [cw] * len(ks), 10 if len(ks) <= 6 else 9, bold_rows=(8, len(rows) - 1), rowh=0.32)
         d.notes(s, [f"{short[k.split('+')[1]]}: " + allc[k]["label"].split("; WACC with ")[-1] + "." for k in wks]
                 + ["Each column is a separate model workbook (cases/<case>/model.xlsx). None of the alternative inputs is taken from the advisor."], 5.4, 9)
 

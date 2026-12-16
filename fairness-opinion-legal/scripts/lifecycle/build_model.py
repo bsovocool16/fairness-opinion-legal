@@ -84,6 +84,7 @@ WACC_CASES = {"own_beta": "the target's own adjusted unlevered beta instead of t
               "long_rf": "a long-bond risk-free rate (20-year, or 30-year where the 20-year is not available) instead of the 10-year",
               "erp_high": "a 6.5% equity risk premium (the upper end of commonly used long-horizon estimates) instead of 5.5%",
               "lower_rating": "a pre-tax cost of debt one rating bucket lower (the market yield for the next weaker rating)",
+              "no_size": "no size premium (CAPM alone)",
               "combined": "all three discount-rate changes together"}
 WACC_KEYS = ("own_beta", "long_rf", "erp_high")
 
@@ -99,7 +100,25 @@ def available_wacc_cases(co):
     if len(out) > 1: out.append("combined")
     cr = credit_rating(co)
     if cr and cr["rating"] != "CCC": out.insert(-1 if "combined" in out else len(out), "lower_rating")
+    if size_premium(co)[0] > 0: out.insert(-1 if "combined" in out else len(out), "no_size")
     return out
+
+# Size premium: the return small companies have earned above what CAPM predicts for their beta, by size decile of the NYSE
+# (CRSP deciles; Kroll Cost of Capital Navigator). Advisors add it to the cost of equity of all but the largest companies.
+# Grouped premia as of December 31, 2025 (equity value breakpoints in $mm, lower bound of each group): large cap (deciles
+# 1-2) none; mid cap (3-5) 0.42%; low cap (6-8) 0.90%; micro cap (9-10) 2.59%. Fixed published values, not fitted to any deal;
+# replace with the licensed Navigator's decile figure for the valuation date when one is available.
+SIZE_PREMIA = ((20494.0, 0.0, "deciles 1-2 (large cap)"), (4237.0, 0.0042, "deciles 3-5 (mid cap)"), (783.0, 0.0090, "deciles 6-8 (low cap)"), (0.0, 0.0259, "deciles 9-10 (micro cap)"))
+SIZE_SOURCE = "Kroll Cost of Capital Navigator, CRSP Deciles Size Premia as of December 31, 2025 (grouped)"
+
+def size_premium(co, price=None):
+    """(premium, basis) for the target's equity value at the unaffected price (or the last close when none is given)."""
+    t = co["target"]; px = price or (t.get("price") or {}).get("last"); sh = t.get("shares_out_mm")
+    if not px or not sh: return 0.0, "no equity value to size the target; none applied"
+    mv = px * sh
+    for lo, prem, grp in SIZE_PREMIA:
+        if mv >= lo: return prem, f"CRSP {grp} size premium for an equity value of ${mv:,.0f}mm at ${px:,.2f}: {SIZE_SOURCE}; replace with the decile figure for the valuation date"
+    return 0.0, ""
 
 # Implied rating, for the market cost of debt. No ratings data is public in XBRL, so the rating is read from two public facts
 # with S&P's corporate methodology anchor matrix (business risk x financial risk), at the bucket level (notches dropped):
@@ -134,6 +153,10 @@ def available_cases(co):
     if (t["ltm"]["values"].get("sbc") or 0) > 0: out.append("ex_sbc")
     if ((t.get("management") or {}).get("ltm_adj_ebitda") or {}).get("value"): out.append("management")
     return out
+
+def nci_after(t, case):
+    """Management's Adjusted EBITDA that subtracts the noncontrolling interests' share (earnings_release nci_basis): the bridge must not deduct NCI again."""
+    return case == "management" and bool((t.get("management") or {}).get("nci_basis"))
 
 def ebitda_of(v, case):
     """EBITDA on a case's definition from reported values (ebit, da, sbc). Management add-backs beyond SBC exist for the LTM only."""
@@ -196,7 +219,7 @@ def defaults(co, terms, case="reported"):
     # the target's own multiple at the unaffected price (or 10.0x when that is not meaningful either) and say so in the basis.
     own = None; b = t["balance"]; eb_t = ebitda_of(LV, case) if case != "management" else t["management"]["ltm_adj_ebitda"]["value"]
     if eb_t and eb_t > 0 and terms.get("unaffected_price"):
-        ev_t = float(terms["unaffected_price"]) * t["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (b.get("nci") or 0) + (b.get("preferred") or 0)
+        ev_t = float(terms["unaffected_price"]) * t["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (0 if nci_after(t, case) else (b.get("nci") or 0)) + (b.get("preferred") or 0)
         own = ev_t / eb_t if 0 < ev_t / eb_t < 50 else None
     med = statistics.median(mults) if mults else (own or 10.0)
     lo, hi = (pctile(mults, 0.25), pctile(mults, 0.75)) if len(mults) >= 3 else (med * 0.85, med * 1.15)
@@ -222,7 +245,7 @@ def defaults(co, terms, case="reported"):
     else:
         kd = kd_book; kd_basis = "LTM interest expense / total debt (bounded rf + 0.5% to 12%); no market yields by rating were available"
     return {"growth": growth, "margin": [margin] * N_PROJ, "da": [da] * N_PROJ, "capex": [capex] * N_PROJ, "nwc": [nwc] * N_PROJ, "tax": [0.25] * N_PROJ,
-            "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0,
+            "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0 if "no_size" in w else size_premium(co, terms.get("unaffected_price"))[0],
             "beta_src": 2 if ("own_beta" in w or not peers) else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": round(kd, 4), "credit": cr, "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
             "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(med, 0.5), "exit_step": 1.0, "midyear": 1,
             "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0,
@@ -239,6 +262,7 @@ def defaults(co, terms, case="reported"):
                       "prec": (f"precedent 25th-75th percentile transaction value / LTM EBITDA ({len(pm)} deals with a meaningful multiple), rounded to 0.5x" if len(pm) >= 3 else
                                f"precedent median transaction value / LTM EBITDA ± 15% (only {len(pm)} deal(s) with a meaningful multiple), rounded to 0.5x"),
                       "future": "multiples: the target's EV / NTM EBITDA at the unaffected price and at its one-year median closing price (on the same NTM EBITDA); discounted at the cost of equity",
+                      "size": "no size premium (judgment case)" if "no_size" in w else size_premium(co, terms.get("unaffected_price"))[1],
                       "erp": ("upper end of commonly used long-horizon estimates (about 5% to 6.5%), judgment input" if "erp_high" in w else "long-horizon equity risk premium, judgment input"),
                       "beta_src": "1 = peer median adjusted unlevered beta; 2 = the target's own (both on the WACC tab)" + ("; no peers, so the target's own" if not peers else ""),
                       "debt_beta": "debt beta for a high-yield issuer, used when unlevering and relevering; judgment input",
@@ -273,6 +297,10 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     for i, (k, v) in enumerate(desc.items(), r + 1): cv.ws.cell(row=i, column=2, value=k).font = Font(bold=True, size=10); cv.ws.cell(row=i, column=3, value=v)
     c = cv.ws.cell(row=29, column=2, value=disclaimer(terms["advisor"], t["name"])); c.font = Font(italic=True, color="C00000", size=9)
     cv.ws.merge_cells("B29:C31"); c.alignment = Alignment(wrap_text=True, vertical="top")
+    W = data_warnings(co)
+    if W:
+        cv.label(33, "Data warnings", bold=True).font = Font(bold=True, color="C00000", size=10)
+        for i, w in enumerate(W, 34): c = cv.ws.cell(row=i, column=3, value=w); c.font = Font(color="C00000", size=9); c.alignment = Alignment(wrap_text=True, vertical="top")
 
     # ---------------- Assumptions ----------------
     asm = Tab(wb, "Assumptions", "Assumptions", {"A": 2, "B": 44, "C": 13, "D": 13, "E": 13, "F": 13, "G": 13, "H": 14, "I": 70}); tabs["Assumptions"] = asm
@@ -292,7 +320,9 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     src = lambda k: (lambda s: f"{s.get('tag', '')} {s.get('form', '')} {s.get('period', '')}".strip())(B.get("sources", {}).get(k, {}))
     scalar("Total debt", B["debt"], "mm", "debt", f"balance sheet as of {B['as_of']}: {B.get('debt_basis', '')}; {src('debt_total') or src('debt_noncurrent')}")
     scalar("Cash and short-term investments", B["cash"], "mm", "cash", f"balance sheet as of {B['as_of']}: {src('cash')}")
-    scalar("Noncontrolling interests", B.get("nci") or 0, "mm", "nci", f"balance sheet as of {B['as_of']}")
+    if nci_after(t, case):
+        scalar("Noncontrolling interests", 0, "mm", "nci", f"not deducted: management's Adjusted EBITDA is already after the noncontrolling interests' share (its reconciliation subtracts their net income), so deducting their book value of {B.get('nci') or 0:,.1f} as well would count them twice")
+    else: scalar("Noncontrolling interests", B.get("nci") or 0, "mm", "nci", f"balance sheet as of {B['as_of']}")
     scalar("Preferred stock", B.get("preferred") or 0, "mm", "pref", f"balance sheet as of {B['as_of']}")
     r += 1; asm.header(r, 2, 9, "Projection drivers (illustrative; not management projections)"); r += 1
     fy0 = A[-1]["fy"]
@@ -313,7 +343,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     r += 1; asm.header(r, 2, 9, "Discount rate"); r += 1
     scalar("Risk-free rate", D["rf"], "pct", "rf", D["rf_source"])
     scalar("Equity risk premium", D["erp"], "pct", "erp", D["basis"]["erp"])
-    scalar("Size premium", D["size"], "pct", "size", "judgment input; 0% unless the target is small relative to peers")
+    scalar("Size premium", D["size"], "pct", "size", D["basis"].get("size") or "judgment input")
     scalar("Pre-tax cost of debt", D["kd"], "pct", "kd", D["basis"]["kd"])
     scalar("Marginal tax rate", D["tax_marginal"], "pct", "tax_m", "for unlevering and relevering beta and the debt tax shield")
     scalar("Adjusted beta: weight on raw beta", 0.67, "factor", "beta_w", "Blume / Bloomberg adjustment: adjusted = weight x raw + (1 - weight) x 1.0")
@@ -851,6 +881,12 @@ def errors(wb):
                 elif isinstance(c.value, str) and c.value in ("#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#N/A", "#NUM!", "Err:502", "Err:504", "Err:522"): bad.append(f"{ws.title}!{c.coordinate} {c.value}")
     return sorted(set(bad))
 
+def data_warnings(co):
+    """What the fetch could not read or does not trust (fetch_company warn()): the target's, then any peer's, by name."""
+    W = list(co["target"].get("warnings") or [])
+    for p in co.get("peers") or []: W += [f"peer {p.get('ticker')}: {w}" for w in p.get("warnings") or []]
+    return W
+
 def sanity(v):
     """Reviewer flags: values a banker would question before the deck goes out. Flags, not failures."""
     g = lambda k: (v.get(k) or {}).get("value"); F = []
@@ -888,10 +924,10 @@ def evaluate(model, reg, co, D, out, log=print):
     """Recalculate a model (freshly built or edited by hand) and write valuation.json from its cells."""
     calc = recalc(model); vals, wb = read_values(calc, reg); errs = errors(wb)
     shutil.copy(calc, Path(out) / "model_values.xlsx")
-    flags = sanity(vals); num = lambda k: vals[k]["value"]
+    flags = [f"data: {w}" for w in data_warnings(co)] + sanity(vals); num = lambda k: vals[k]["value"]
     ranges = {k: {"low": num(f"ff_{k}_lo"), "high": num(f"ff_{k}_hi")} for k in RANGE_KEYS if f"ff_{k}_lo" in vals}
     doc = {"schema": SCHEMAS["valuation"], "ticker": co["target"]["ticker"], "target": co["target"]["name"], "model": str(model), "model_values": str(Path(out) / "model_values.xlsx"),
-           "synthetic": bool(co.get("synthetic")), "ranges": ranges, "cells": vals, "assumption_basis": D["basis"], "errors": errs, "flags": flags,
+           "synthetic": bool(co.get("synthetic")), "ranges": ranges, "cells": vals, "assumption_basis": D["basis"], "errors": errs, "flags": flags, "data_warnings": data_warnings(co),
            "peers": [{"name": x["name"], "ticker": x["ticker"]} for x in co["peers"]], "peer_basis": co["peer_basis"], "as_of": co["as_of"],
            "precedents": [{"target": d["target"], "acquirer": d.get("acquirer"), "announced": d["announced"]} for d in co.get("precedents") or []] if "precedents" in ranges else [],
            "precedent_basis": co.get("precedent_basis"), "targets_basis": (co.get("analyst_targets") or {}).get("basis"), "reference": [k for k in REFERENCE if k in ranges]}
@@ -901,20 +937,26 @@ def evaluate(model, reg, co, D, out, log=print):
     for f in flags: log(f"flag: {f}")
     return doc
 
-CASE_CELLS = ("prec_lo", "prec_hi", "prec_median", "fp_mult_lo", "fp_mult_hi", "fp_ke", "beta_u", "beta_l", "ke", "rf", "erp", "kd", "kd_book", "credit_lev", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
+CASE_CELLS = ("size", "prec_lo", "prec_hi", "prec_median", "fp_mult_lo", "fp_mult_hi", "fp_ke", "beta_u", "beta_l", "ke", "rf", "erp", "kd", "kd_book", "credit_lev", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
 def case_summary(doc, case):
     return {"label": case_label(case), "ranges": doc["ranges"], "flags": doc["flags"], "errors": doc["errors"], "model": doc["model"], "model_values": doc["model_values"],
             "cells": {k: doc["cells"][k] for k in CASE_CELLS if k in doc["cells"]}}
 
+def base_case(co):
+    """The case the book, the letter and model.xlsx rest on: management's Adjusted EBITDA when the earnings releases give it
+    (the measure every advisor values on, and the one management's projections use), else reported EBITDA."""
+    return "management" if "management" in available_cases(co) else "reported"
+
 def run(company_json, terms_json, out, log=print, cases=True):
-    """The base case (reported EBITDA) as model.xlsx and valuation.json; with cases, each other EBITDA definition the data
-    supports as its own workbook under cases/<case>/, summarized in valuation.json["cases"]."""
+    """The base case (base_case(): management's Adjusted EBITDA when available, else reported) as model.xlsx and valuation.json;
+    with cases, each other EBITDA definition the data supports as its own workbook under cases/<case>/, summarized in valuation.json["cases"]."""
     co = need(load(company_json), "company", company_json); terms = need(load(terms_json), "deal_terms", terms_json)
-    p, reg, D = build(co, terms, out); log(f"wrote {p}")
-    doc = evaluate(p, reg, co, D, out, log)
+    base = base_case(co)
+    p, reg, D = build(co, terms, out, case=base); log(f"wrote {p} (base case: {CASES[base]})")
+    doc = evaluate(p, reg, co, D, out, log); doc["base_case"] = base
     if not cases: return doc
-    doc["cases"] = {"reported": case_summary(doc, "reported")}
-    for case in available_cases(co)[1:]:
+    doc["cases"] = {base: case_summary(doc, base)}
+    for case in [c for c in available_cases(co) if c != base]:
         cdir = Path(out) / "cases" / case; log(f"case {case}: {CASES[case]}")
         cp_, creg, cD = build(co, terms, cdir, case=case)
         cdoc = evaluate(cp_, creg, co, cD, cdir, log=lambda m: log(f"  {m}"))

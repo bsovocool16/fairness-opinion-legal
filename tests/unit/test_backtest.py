@@ -155,10 +155,11 @@ RELEASE = """Net debt of $780.3 million resulting in a Net Leverage Ratio of 3.6
 """
 def test_release_parse():
     got = ER.parse(RELEASE)
-    assert got["ltm_adj_ebitda"]["value"] == 219.3 and got["as_converted_shares"]["value"] == 143.9
-    assert ER.parse("| Last 52-Weeks Adjusted EBITDA | $216.5 |")["ltm_adj_ebitda"]["value"] == 216.5
-    assert ER.parse("trailing twelve months Adjusted EBITDA of $1.2 billion")["ltm_adj_ebitda"]["value"] == 1200
-    assert ER.parse("Adjusted EBITDA increased 6.2% to $47.9 million") == {}          # a quarter is not the LTM
+    assert got["stated"]["value"] == 219.3 and got["shares"]["value"] == 143.9
+    assert ER.parse("| Last 52-Weeks Adjusted EBITDA | $216.5 |")["stated"]["value"] == 216.5
+    assert ER.parse("trailing twelve months Adjusted EBITDA of $1.2 billion")["stated"]["value"] == 1200
+    q = ER.parse("Adjusted EBITDA increased 6.2% to $47.9 million")                     # a quarter is not the LTM
+    assert not q["stated"] and not q["periods"] and ER.ltm_from(q, []) is None
 
 def test_ebitda_cases():
     v = {"ebit": 21.6, "da": 86.2, "sbc": 16.7}
