@@ -39,10 +39,13 @@ INSTANT = {
     "cash": ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash"],
     "st_investments": ["ShortTermInvestments", "MarketableSecuritiesCurrent", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"],
     "debt_total": ["LongTermDebt", "DebtLongtermAndShorttermCombinedAmount", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"],
-    "debt_noncurrent": ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndFinanceLeaseObligationsNoncurrent"],
+    "debt_noncurrent": ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndFinanceLeaseObligationsNoncurrent",
+                        "SecuredLongTermDebt", "UnsecuredLongTermDebt", "SeniorLongTermNotes", "LongTermNotesPayable", "LongTermLoansPayable",
+                        "LongTermLineOfCredit", "ConvertibleNotesPayable", "OtherLongTermDebtNoncurrent", "NotesPayableNoncurrent"],
     "debt_current": ["LongTermDebtCurrent", "DebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent"],
     "st_borrowings": ["ShortTermBorrowings", "CommercialPaper", "LinesOfCreditCurrent"],
     "nci": ["MinorityInterest"],
+    "equity_parent": ["StockholdersEquity"],
     "preferred": ["PreferredStockValue"],
     "assets_current": ["AssetsCurrent"],
     "liabilities_current": ["LiabilitiesCurrent"],
@@ -138,7 +141,7 @@ def financials(facts, years=5):
     else:
         debt = sum(bs.get(k) or 0 for k in ("debt_noncurrent", "debt_current", "st_borrowings")); basis = "noncurrent + current portion + short-term borrowings"
     balance = {"as_of": bs_date, "cash": (bs.get("cash") or 0) + (bs.get("st_investments") or 0), "debt": debt, "debt_basis": basis,
-               "nci": bs.get("nci") or 0, "preferred": bs.get("preferred") or 0, "sources": bss,
+               "nci": bs.get("nci") or 0, "preferred": bs.get("preferred") or 0, "equity_parent": bs.get("equity_parent"), "sources": bss,
                "notes": [] if bs.get("cash") is not None else ["no cash tag found; cash set to 0"]}
     return hist, {"values": L, "sources": Ls}, balance
 
@@ -299,32 +302,126 @@ def name_as_of(sub, as_of):
         if as_of and (f.get("from") or "")[:10] <= as_of <= (f.get("to") or "")[:10]: return f["name"]
     return sub.get("name")
 
-def company(ticker, cik, mkt, as_of, light=False):
+def company(ticker, cik, mkt, as_of, light=False, log=print):
     sub = sec_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")
     facts = point_in_time(sec_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"), as_of)
     hist, L, bal = financials(facts, years=2 if light else 5)
     sh, shs = shares_out(facts)
     rec = {"ticker": ticker, "cik": cik, "name": name_as_of(sub, as_of), "sic": sub.get("sic"), "sic_description": sub.get("sicDescription"),
            "exchange": (sub.get("exchanges") or [None])[0], "fiscal_year_end": sub.get("fiscalYearEnd"), "state_of_incorporation": sub.get("stateOfIncorporation"),
-           "annual": hist, "ltm": L, "balance": bal, "shares_out_mm": sh, "shares_source": shs}
+           "annual": hist, "ltm": L, "balance": bal, "shares_out_mm": sh, "shares_source": shs, "warnings": []}
+    stale = not shs.get("as_of") or not bal.get("as_of") or days(shs["as_of"], bal["as_of"]) > 100
+    if not light or stale: cover_classes(rec, sub, cik, as_of, log)
+    sa, ba = (rec.get("shares_source") or {}).get("as_of"), bal.get("as_of")
+    if rec.get("shares_out_mm") and sa and ba and days(sa, ba) > 100:
+        warn(rec, f"the share count ({rec['shares_out_mm']:,.1f}mm) is as of {sa}, more than 100 days before the latest balance sheet ({ba}): it is likely stale; check the latest 10-Q cover page")
+    if not rec.get("shares_out_mm"): warn(rec, "no share count found in XBRL")
+    debt_check(rec)
     try: rec["price"] = price_block(ticker.replace(".", "-"), mkt, as_of)
     except Exception as e: rec["price"] = None; rec.setdefault("notes", []).append(str(e))
     if light: rec.pop("annual")
-    else: management_figures(rec, cik, as_of)
+    else: management_figures(rec, cik, as_of, log)
+    for w in rec["warnings"]: log(f"  WARNING {ticker}: {w}")
     return rec
 
+def warn(rec, msg): rec.setdefault("warnings", []).append(msg)
+
+def latest_periodic(sub, as_of):
+    """The latest 10-Q or 10-K filed on or before as_of: (filed, accession, primary document) or None."""
+    r = sub["filings"]["recent"]
+    rows = [(d, a, doc) for f, d, a, doc in zip(r["form"], r["filingDate"], r["accessionNumber"], r["primaryDocument"]) if f in ("10-Q", "10-K", "10-KT") and (not as_of or d <= as_of)]
+    return max(rows) if rows else None
+
+def instance_cover(cik, acc):
+    """Cover-page share counts from a filing's XBRL instance, by share class: [(class member or None, shares, as_of)], and the
+    instance's URL. The company facts API drops facts that carry a dimension, so a company that tags its cover count by class
+    (most dual-class and Up-C issuers) has no current count there; the instance has every class."""
+    base = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}"
+    items = [i["name"] for i in sec_json(f"{base}/index.json")["directory"]["item"]]
+    inst = [n for n in items if n.endswith("_htm.xml")] or [n for n in items if n.endswith(".xml") and not re.search(r"_(cal|def|lab|pre)\.xml$|FilingSummary", n)]
+    if not inst: return [], None
+    url = f"{base}/{inst[0]}"; x = get(url, headers={"User-Agent": sec_ua()}).text
+    ctx = {}
+    for m in re.finditer(r'<(?:xbrli:)?context\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</(?:xbrli:)?context>', x, re.S):
+        mem = re.findall(r'<xbrldi:explicitMember[^>]*dimension="([^"]+)"[^>]*>\s*([^<\s]+)', m.group(2))
+        inst_d = re.search(r"<(?:xbrli:)?instant>\s*([^<\s]+)", m.group(2))
+        ctx[m.group(1)] = (mem, inst_d.group(1) if inst_d else None)
+    out = []
+    for m in re.finditer(r'<dei:EntityCommonStockSharesOutstanding\b[^>]*contextRef="([^"]+)"[^>]*>\s*([\d.]+)\s*<', x):
+        mem, d = ctx.get(m.group(1), ([], None))
+        cls = next((v for dim, v in mem if "ClassOfStock" in dim), None) if mem else None
+        if mem and not cls: continue                      # some other dimension (a co-registrant): not this issuer's shares
+        out.append((cls, float(m.group(2)), d))
+    return out, url
+
+def upc_class(classes, nci, equity_parent, tol=0.10):
+    """(class, shares, NCI fraction) for the share class that marks an Up-C, or None: with two or more classes and NCI on the
+    books, a class other than the largest whose fraction of all shares is within tol of NCI / (NCI + parent equity)."""
+    total = sum(v for _, v in classes)
+    if len(classes) < 2 or not total or nci <= 0 or not equity_parent or nci + equity_parent <= 0: return None
+    f = nci / (nci + equity_parent)
+    for c, v in sorted(classes, key=lambda x: x[1])[:-1]:
+        if abs(v / total - f) <= tol: return c, v, f
+    return None
+
+def cover_classes(rec, sub, cik, as_of, log=print):
+    """Shares outstanding from the latest periodic filing's cover page, every class summed, replacing a stale or single-class
+    count from the company facts. An Up-C (a public holding company whose operating units are held partly by pre-IPO owners,
+    who also hold non-economic Class B/V shares, one per unit) is recognized by its own figures: a share class whose fraction
+    of the total is within 10 points of the noncontrolling interest's fraction of total book equity. The units are exchangeable
+    1:1, so the shares are counted as converted and that NCI is not deducted (it would be counted twice)."""
+    lp = latest_periodic(sub, as_of)
+    if not lp: return
+    try: rows, url = instance_cover(cik, lp[1])
+    except Exception as e: log(f"  cover page of {lp[1]} not read: {e}"); return
+    if not rows: return
+    d = max(r[2] or "" for r in rows); rows = [r for r in rows if (r[2] or "") == d]
+    total = sum(v for _, v, _ in rows) / 1e6
+    if not total: return
+    old, olds = rec.get("shares_out_mm"), rec.get("shares_source") or {}
+    classes = [(c or "common", v / 1e6) for c, v, _ in rows]
+    rec["shares_out_mm"] = total
+    rec["shares_source"] = {"tag": "dei:EntityCommonStockSharesOutstanding", "as_of": d, "accn": lp[1], "form": "10-Q/10-K cover", "filed": lp[0],
+                            "basis": "shares on the latest cover page" + (", all classes: " + ", ".join(f"{c.split(':')[-1]} {v:,.1f}" for c, v in classes) if len(classes) > 1 else ""),
+                            "classes": classes, "url": url}
+    if old and abs(old / total - 1) > 0.05:
+        log(f"  shares: cover page of {lp[0]} gives {total:,.1f}mm (company facts had {old:,.1f}mm as of {olds.get('as_of')})")
+    B = rec["balance"]; nci, eq = B.get("nci") or 0, B.get("equity_parent")
+    hit = upc_class(classes, nci, eq)
+    if hit:
+        c, v, f_nci = hit; B["nci_book"] = nci; B["nci"] = 0
+        B.setdefault("notes", []).append(f"Up-C: {c.split(':')[-1]} ({v:,.1f}mm, {v / total:.0%} of all shares) matches the noncontrolling interest's {f_nci:.0%} of book equity: "
+                                         f"those holders own exchangeable units, counted here as converted shares; book NCI of {nci:,.1f} not deducted")
+        rec["shares_source"]["basis"] += "; as-converted (Up-C units exchangeable 1:1)"
+        log(f"  Up-C: {c.split(':')[-1]} {v:,.1f}mm counted as converted; book NCI {nci:,.1f} not deducted")
+
+def debt_check(rec):
+    """A debt figure the income statement contradicts: LTM interest above 25% of reported debt means a debt line was missed.
+    Interest below 0.5% of revenue is ignored (lease, commitment-fee and other noise on a company with little debt)."""
+    B, LV = rec["balance"], rec["ltm"]["values"]; i = LV.get("interest") or 0; d = B.get("debt") or 0
+    if i <= 0 or i <= 0.25 * d or i < 0.005 * (LV.get("revenue") or 0): return
+    rate = f"{i / d:.0%} implied rate" if d > 0 else "no debt recorded"
+    warn(rec, f"debt of {d:,.1f} cannot carry LTM interest of {i:,.1f} ({rate}): a debt line item was likely missed; check the balance sheet and set debt on the Assumptions tab")
+
 def management_figures(rec, cik, as_of, log=print):
-    """Management's LTM Adjusted EBITDA and as-converted share count from the latest earnings release filed by as_of
-    (earnings_release.py). An as-converted count above the XBRL count, with noncontrolling interest on the balance sheet, is
-    an Up-C: the exchangeable units are counted as shares and their book NCI is no longer deducted (it was double counting)."""
+    """Management's LTM Adjusted EBITDA from the earnings releases filed by as_of (earnings_release.py). Finding none is a data
+    warning, never silent: the management case is then not built and every analysis rests on reported EBITDA.
+    An as-converted share count in the release above the cover-page count, with NCI still on the balance sheet, is an Up-C the
+    cover page did not reveal: the exchangeable units are counted as shares and their book NCI is not deducted."""
     import earnings_release
-    try: got = earnings_release.find(cik, as_of, log=log)
-    except Exception as e: got = None; rec.setdefault("notes", []).append(f"earnings release not read: {e}")
-    if not got: return
+    rev = (rec.get("ltm") or {}).get("values", {}).get("revenue")
+    try: got = earnings_release.find(cik, as_of, revenue=rev, log=log)
+    except Exception as e: got = {"ltm_adj_ebitda": None, "reason": f"earnings releases not read ({type(e).__name__}: {e})", "searched": []}
+    if not got.get("ltm_adj_ebitda"):
+        rec["management_search"] = got
+        warn(rec, f"no management Adjusted EBITDA found in the earnings releases filed by {as_of} ({got.get('reason')}; searched {len(got.get('searched') or [])} release(s)): "
+                  "the management case is not built and every analysis rests on reported EBITDA, which a banker would not use; supply the figure by hand if the company reports one")
+        return
     rec["management"] = got
+    m = got["ltm_adj_ebitda"]; log(f"  management LTM Adjusted EBITDA {m['value']:,.1f} ({m['method']})" + ("; after noncontrolling interests" if got.get("nci_basis") else ""))
     ac = (got.get("as_converted_shares") or {}).get("value"); B = rec["balance"]
     if ac and rec.get("shares_out_mm") and (B.get("nci") or 0) > 0 and ac > rec["shares_out_mm"] * 1.05:
-        rec["shares_source"] = {"basis": f"fully diluted shares on an as-converted basis (Class A plus units exchangeable 1:1), from the earnings release: \"{got['as_converted_shares']['quote']}\"; XBRL count was {rec['shares_out_mm']:.1f}",
+        rec["shares_source"] = {"basis": f"fully diluted shares on an as-converted basis (Class A plus units exchangeable 1:1), from the earnings release: \"{got['as_converted_shares']['quote']}\"; cover-page count was {rec['shares_out_mm']:.1f}",
                                 "form": got["source"]["form"], "accn": got["source"]["accn"], "filed": got["source"]["filed"], "as_of": got["source"]["filed"], "tag": "earnings release"}
         rec["shares_out_mm"] = ac; B["nci_book"] = B.get("nci"); B["nci"] = 0
         B.setdefault("notes", []).append(f"Up-C: book noncontrolling interest of {B['nci_book']:,.1f} is the exchangeable units already counted in the as-converted shares; not deducted")
@@ -341,7 +438,7 @@ def sic_candidates(sic, tmap, exclude_cik):
 def pick_peers(target, cands, mkt, as_of, max_peers, log):
     rev0 = target["ltm"]["values"].get("revenue") or 0; scored = []
     for t, c in cands[:30]:
-        try: p = company(t, c, mkt, as_of, light=True)
+        try: p = company(t, c, mkt, as_of, light=True, log=log)
         except Exception as e: log(f"  skip {t}: {e}"); continue
         rev = p["ltm"]["values"].get("revenue"); eb = p["ltm"]["values"].get("ebit")
         if not rev or not p.get("price") or not p.get("shares_out_mm") or rev0 <= 0: log(f"  skip {t}: missing revenue, price or shares"); continue
@@ -363,6 +460,45 @@ def analyst_targets(path, as_of, window_days=120):
     return {"items": kept, "window": [lo, as_of], "dropped": len(items) - len(kept),
             "basis": f"{len(kept)} price targets published {kept[0]['date'] if kept else lo} to {kept[-1]['date'] if kept else as_of} (latest per firm, {window_days} days to {as_of}), from {(str(path) if not isinstance(raw, dict) else raw.get('source', str(path))).rstrip('.')}."}
 
+def text_peers(tgt, tmap, cik, mkt, as_of, max_peers, log=print):
+    """Peers ranked by the similarity of their 10-K business descriptions to the target's (peer_text.py), from listed companies
+    in the target's SIC code widened to its group and major group, sized 0.1x-20x the target's revenue. The most similar
+    candidates are fetched in order; one without positive LTM EBITDA, a price or a share count is passed over."""
+    import peer_text
+    rev = tgt["ltm"]["values"].get("revenue")
+    if not rev or rev <= 0 or not tgt.get("sic"): return [], None
+    try:
+        U = peer_text.universe(tgt["sic"], tmap, cik, rev, as_of, log); R = peer_text.rank(cik, U, as_of, log)
+    except Exception as e: log(f"text-ranked peers failed ({type(e).__name__}: {e})"); return [], None
+    scope = {c: sc for _, c, _, sc in U}; chosen, sims = [], []
+    for sim, t, c in R:
+        if len(chosen) >= max_peers or sim <= 0: break
+        try: p = company(t, c, mkt, as_of, light=True, log=log)
+        except Exception as e: log(f"  skip {t}: {e}"); continue
+        v = p["ltm"]["values"]; eb = (v.get("ebit") or 0) + (v.get("da") or 0) + (v.get("sbc") or 0)
+        if not p.get("price") or not p.get("shares_out_mm") or not v.get("revenue") or eb <= 0: log(f"  skip {t}: missing price, shares or revenue, or EBITDA not positive"); continue
+        p["similarity"] = sim; chosen.append(p); sims.append(sim); log(f"  peer {t} {p['name'][:40]} similarity {sim:.3f} ({scope.get(c)})")
+    scopes = sorted({scope.get(p["cik"]) for p in chosen})
+    basis = (f"the {len(chosen)} listed companies whose latest 10-K business description (Item 1) is most similar to the target's (TF-IDF cosine, "
+             f"{min(sims) if sims else 0:.2f}-{max(sims) if sims else 0:.2f}), from {len(U)} candidates in {'; '.join(s for s in scopes if s)} with revenue 0.1x-20x the target's; text-based industry peers after Hoberg and Phillips (2016)")
+    return chosen, basis
+
+def sic_peers(tgt, tmap, cik, mkt, as_of, max_peers, log=print):
+    """The earlier rule, kept as the fallback when 10-K text is unavailable: same SIC, revenue 0.2x-5x, closest by revenue."""
+    cands = sic_candidates(tgt["sic"], tmap, cik); log(f"SIC {tgt['sic']}: {len(cands)} listed candidates")
+    chosen = pick_peers(tgt, cands, mkt, as_of, max_peers, log); basis = f"same SIC code ({tgt['sic']} {tgt['sic_description']}), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
+    if len(chosen) < 3 and tgt.get("sic"):          # thin set: widen to the SIC industry group (same first three digits)
+        seen = {c for _, c in cands}; more = []
+        for d in range(10):
+            code = f"{str(tgt['sic'])[:3]}{d}"
+            if code == str(tgt["sic"]): continue
+            try: more += [(t, c) for t, c in sic_candidates(code, tmap, cik) if c not in seen]
+            except Exception as e: log(f"  SIC {code}: {e}")
+        log(f"only {len(chosen)} peers in SIC {tgt['sic']}; widening to SIC {str(tgt['sic'])[:3]}x: {len(more)} more candidates")
+        chosen = sorted(chosen + pick_peers(tgt, more, mkt, as_of, max_peers - len(chosen), log), key=lambda p: abs(math.log(p["ltm"]["values"]["revenue"] / tgt["ltm"]["values"]["revenue"])))
+        basis = f"SIC industry group {str(tgt['sic'])[:3]}x (own code {tgt['sic']} {tgt['sic_description']} had fewer than three), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
+    return chosen, basis
+
 def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None, precedents=True, precedent_file=None, targets_file=None, precedent_years=10):
     as_of = as_of or datetime.date.today().isoformat(); ticker = ticker.upper()
     tmap = ticker_map()
@@ -379,18 +515,10 @@ def run(ticker, out, peers=None, max_peers=6, as_of=None, log=print, cik=None, p
             chosen.append(company(t, tmap[t][0], mkt, as_of, light=True))
         basis = "named by the user (--peers)"
     else:
-        cands = sic_candidates(tgt["sic"], tmap, cik); log(f"SIC {tgt['sic']}: {len(cands)} listed candidates")
-        chosen = pick_peers(tgt, cands, mkt, as_of, max_peers, log); basis = f"same SIC code ({tgt['sic']} {tgt['sic_description']}), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
-        if len(chosen) < 3 and tgt.get("sic"):          # thin set: widen to the SIC industry group (same first three digits)
-            seen = {c for _, c in cands}; more = []
-            for d in range(10):
-                code = f"{str(tgt['sic'])[:3]}{d}"
-                if code == str(tgt["sic"]): continue
-                try: more += [(t, c) for t, c in sic_candidates(code, tmap, cik) if c not in seen]
-                except Exception as e: log(f"  SIC {code}: {e}")
-            log(f"only {len(chosen)} peers in SIC {tgt['sic']}; widening to SIC {str(tgt['sic'])[:3]}x: {len(more)} more candidates")
-            chosen = sorted(chosen + pick_peers(tgt, more, mkt, as_of, max_peers - len(chosen), log), key=lambda p: abs(math.log(p["ltm"]["values"]["revenue"] / tgt["ltm"]["values"]["revenue"])))
-            basis = f"SIC industry group {str(tgt['sic'])[:3]}x (own code {tgt['sic']} {tgt['sic_description']} had fewer than three), revenue within 0.2x-5x of the target's, closest {max_peers} by revenue"
+        chosen, basis = text_peers(tgt, tmap, cik, mkt, as_of, max_peers, log)
+        if len(chosen) < 3:
+            log(f"text-ranked peers: {len(chosen)}; falling back to the SIC-and-size rule")
+            chosen, basis = sic_peers(tgt, tmap, cik, mkt, as_of, max_peers, log)
     doc = {"schema": SCHEMAS["company"], "as_of": as_of, "units": "$ in millions, shares in millions, per-share in $", "target": tgt,
            "peers": chosen, "peer_basis": basis, "market": {"risk_free": risk_free(as_of), "long_rate": long_rate(as_of), "credit_yields": credit_yields(as_of), "index": "S&P 500 (^GSPC)"}}
     deals, pbasis = [], None

@@ -68,18 +68,33 @@ Other conventions the builder applies (not machine-checked):
   it (agencies treat SBC as a cost), else EBIT + D&A, so the rating does not change with the EBITDA case. The yield is the ICE BofA
   index effective yield for that rating on the as-of date (FRED, `market.credit_yields`). The WACC tab shows the inputs, the rating,
   the whole yield grid and the book rate. Without FRED the model falls back to the book rate. The `+lower_rating` case uses the next weaker bucket's yield.
-- **EBITDA judgment calls:** the base case is reported EBITDA (EBIT + D&A, stock-based compensation a cash cost). Where the data
-  supports it, the model stage also builds each alternative as its own workbook under `lifecycle/cases/<case>/`: `ex_sbc` (SBC
-  added back, for the target and every peer, as a bank's "not burdened by stock-based compensation" EBITDA) and `management`
-  (the target's LTM Adjusted EBITDA as its latest earnings release states it, read by `earnings_release.py`; the add-backs beyond
-  SBC are LTM only, so the margin is the LTM margin held flat; peers stay on the SBC-added-back basis, since their adjusted figures
-  are not fetched). Each case is recalculated and checked like the base model; `valuation.json["cases"]` carries its ranges, and the
-  book adds an "EBITDA Definition: Judgment Calls" page. The letter and the proxy pipeline use the base case.
-- **Up-C share count:** when the earnings release gives fully diluted shares "on an as-converted basis" above the XBRL count and the
-  balance sheet carries noncontrolling interest, the exchangeable units are counted as shares and the book NCI is not deducted
-  (deducting it as well double counts the units). The Assumptions tab cites the release.
+- **EBITDA judgment calls:** the base case is management's Adjusted EBITDA when the earnings releases yield one, and reported
+  EBITDA (EBIT + D&A, stock-based compensation a cash cost) otherwise; `valuation.json["base_case"]` says which. The other cases
+  are built as their own workbooks under `lifecycle/cases/<case>/`: `reported`, `ex_sbc` (SBC added back, for the target and every
+  peer) and `management`. Each case is recalculated and checked like the base model; `valuation.json["cases"]` carries its ranges,
+  and the book's "EBITDA Definition: Judgment Calls" page lists the base case first. The letter and the proxy use the base case.
+- **Management's Adjusted EBITDA** (`earnings_release.py`): reads the 8-K Item 2.02 earnings releases filed before the as-of date
+  (the newest six), finds every table row labelled Adjusted EBITDA (or a close variant), works out its unit ("in thousands",
+  "in millions", share units ignored) and its period columns, and prefers the non-GAAP reconciliation table to segment tables.
+  LTM is taken in order: a stated LTM/TTM figure, a fourth-quarter release's fiscal year, or the latest fiscal year plus
+  year-to-date less prior year-to-date. A value outside 0.5% to 105% of revenue is rejected. When nothing is found, the reason and
+  the releases searched are written to `company.json["management_search"]` and a data warning is raised; it never fails silently.
+  If the reconciliation starts from net income attributable to the company or the release adds back NCI, the figure is on an
+  NCI-inclusive basis and the management case deducts no NCI.
+- **Share count and Up-C:** the share count comes from the cover page of the latest 10-K or 10-Q instance document, summed over
+  every class of common stock (the companyfacts API drops class-tagged facts). When the non-Class A share fraction is within 10
+  points of NCI / (NCI + parent equity), the company is treated as an Up-C: the exchangeable units are counted as shares and the
+  book NCI is not deducted, with a note on the Assumptions tab. A share count dated more than 100 days before the balance sheet
+  raises a data warning.
+- **Debt:** total debt sums current and noncurrent debt tags, including secured, unsecured, senior notes, term loans and lines of
+  credit. If LTM interest expense is more than 25% of debt, a data warning says the debt figure is likely incomplete.
+- **Data warnings:** the fetch stage collects warnings (`company.json["warnings"]`, the target's and each peer's); the model shows
+  them in red on the Cover tab, writes them to `valuation.json["data_warnings"]` and flags them, and the backtest scorecard lists them.
 - **Reverse DCF:** under the DCF value, the DCF tab solves for the perpetuity growth rate and exit multiple the unaffected price implies on the same projected cash flows and midpoint WACC (`rdcf_g`, `rdcf_x` in `valuation.json`). The book's DCF page and the far-from-market flag quote them.
 - **WACC:** CAPM cost of equity with the peer median **unlevered beta** (Hamada), relevered at a target debt-to-capitalization; risk-free rate is the 10-year Treasury.
+- **Size premium:** the cost of equity adds the published CRSP decile size premium (Kroll, grouped deciles as of Dec 31, 2025) for
+  the target's unaffected market cap: above $20.5bn 0%, $4.2bn and up 0.42%, $783mm and up 0.90%, below that 2.59%. The `no_size`
+  WACC case drops it, so the "Discount Rate: Judgment Calls" page shows both.
 - **Sensitivity grids** are explicit formulas, not Excel data tables, so they compute in any spreadsheet program. The center cell equals the DCF tab's midpoint value; the tests assert it.
 - **Signs:** costs and uses of cash are negative in the cash flow build ("Less: ..."), so every subtotal is a plain sum.
 - **Summary** (football field) carries each analysis's low and high per share and the offer price; the chart is driven by those cells.
@@ -134,7 +149,7 @@ To add a bank: copy a profile, set `match` to words from the advisor's legal nam
   flow, per current share, discounted to the valuation date at the cost of equity. The range is the low and high across the six.
 - The letter counts precedents among the core analyses for its "below most ranges" test; trading range, future price and targets
   are reference items and do not count.
-- Shares are basic shares from the latest 10-Q/10-K cover page, not fully diluted; when the XBRL company facts carry no single cover count (more than one share class), the latest diluted weighted average.
-- Peers come from the target's SIC code (widened to the three-digit industry group when fewer than three qualify). SIC codes are coarse: the model flags a target that trades outside its peers' interquartile range, a set of fewer than three, and comps or DCF midpoints more than 30% from the market price.
+- Shares are basic shares from the latest 10-Q/10-K cover page, summed over every class from the filing's instance document, not fully diluted (options and RSUs are not added).
+- Peers are ranked by the text similarity of their latest 10-K business description (Item 1) to the target's, as in Hoberg and Phillips (2016): TF-IDF cosine over companies in the target's SIC code, widened to the three-digit group and then the two-digit major group until at least 15 candidates with revenue between 0.1x and 20x the target's qualify (`peer_text.py`, cached under `~/.cache/autoproxy/peer_text`). If fewer than three come back, the old SIC rule is used. Text peers match a bank's list better than SIC codes on the backtest deals, but still miss most of it, and the model flags a target that trades outside its peers' interquartile range, a set of fewer than three, and comps or DCF midpoints more than 30% from the market price.
 - The premiums paid range is a judgment input, not a premiums study.
 - The LBO charges interest on the opening debt throughout (no circularity); it is a screen of a sponsor's ability to pay, not a financing model.
