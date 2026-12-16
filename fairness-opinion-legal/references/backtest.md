@@ -254,3 +254,26 @@ magnifies the multiple and WACC gaps, and the letter still says not fair. It was
 
 These four deals have now informed development, so they are no longer a clean test. Final validation needs a fresh held-out set
 announced after the drafter's cutoff and not looked at during this work (candidates: PAG, BMBL).
+
+## Seventh run: own-multiple anchoring and sum of the parts (2026-12-16)
+
+The final held-out test of 0.7.0 on Penske (PAG, Moelis) and Bumble (BMBL, Goldman Sachs) averaged 0.12 and found two general
+gaps. Bumble traded at 2.4x LTM EBITDA and we applied peer multiples of 6-13.5x, so every range sat far above a $6.05 offer that
+Goldman found fair. Penske owns 28.9% of Penske Transportation Solutions; Moelis valued the dealerships and the stake separately,
+and we applied one dealer multiple to EBITDA that included the stake's income. 0.8.0 adds two fixed rules (lifecycle.md):
+selected multiples anchored to the target's own when it trades outside the peers' band, with a `+peer_multiples` case showing
+the peers alone; and equity-method investments valued at carrying value beside cash, their income kept out of the EBITDA the
+multiples apply to, for the target and its peers.
+
+All six deals were re-run. A fresh fetch differs from last week's for reasons outside this change (EDGAR search returned no
+precedents for Baldwin; one Surgery Partners text peer changed), so each new run was also rebuilt with the 0.7.0 model on the
+same inputs. Mean IoU of comps, precedents and DCF, same inputs, old code then new:
+
+| | UTZ | BWIN | PRTH | SGRY | PAG | BMBL | mean |
+|---|---|---|---|---|---|---|---|
+| auto | 0.21 → 0.21 | 0.25 → 0.25 | 0.02 → 0.11 | 0.10 → 0.10 | 0.24 → 0.30 | 0.00 → 0.00 | 0.14 → 0.16 |
+| assisted | 0.37 → 0.37 | 0.19 → 0.19 | – | 0.13 → 0.13 | 0.00 → 0.38 | 0.00 → 0.26 | 0.14 → 0.27 |
+
+Bumble assisted now reaches Goldman's conclusion (fair); Bumble auto and Priority Technology auto still do not. Bumble's DCF
+moved from $17.72-21.52 to $7.22-10.62 (auto) and $5.92-9.38 (assisted) against Goldman's $4.78-7.12; the rest of the gap is
+Goldman's risk-adjusted projections, which we do not model. All six deals informed this work, so none is a clean test now.

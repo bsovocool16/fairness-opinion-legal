@@ -242,7 +242,7 @@ def markdown(c):
     for k, p in v["params"].items(): L.append(f"- {k}: blind {f(p.get('blind'))}, filed {f(p.get('actual'))}" + (f" ({p['gap_bp']:+d} bp)" if p.get("gap_bp") is not None else "") + (f"; filed basis: {p['actual_basis']}" if p.get("actual_basis") else ""))
     pe = v["peers"]; L += [f"- peers: Jaccard {f(pe['jaccard'])}; shared {', '.join(pe['shared']) or 'none'}", f"  - blind: {', '.join(pe['blind'])}", f"  - filed: {', '.join(pe['actual'])}"]
     if c.get("cases"):
-        C = c["cases"]; pc = lambda x, n=1: f"{x:.{n}%}" if isinstance(x, (int, float)) else "–"
+        C = c["cases"]; pc = lambda x, n=1: f"{x:.{n}%}" if isinstance(x, (int, float)) else "–"; mx = lambda x: f"{x:.1f}x" if isinstance(x, (int, float)) else "–"
         def table(title, ks, heads, rows):
             nonlocal L
             L += ["", title, "", "| | " + " | ".join(heads) + " |", "|---" * (len(ks) + 1) + "|"] + ["| " + lab + " | " + " | ".join(fn(C[k]) for k in ks) + " |" for lab, fn in rows]
@@ -266,7 +266,7 @@ def markdown(c):
         if pm:
             ks = [pm[0].split("+")[0]] + pm
             table("## Trading-multiple judgment call (anchored to the target's own multiple vs peers alone)", ks, ["anchored (base)", "peers alone"],
-                  [("selected EV / LTM EBITDA", lambda x: f"{f(x.get('comps_lo'))}x – {f(x.get('comps_hi'))}x"), ("exit multiple", lambda x: f"{f(x.get('exit_mid'))}x")])
+                  [("selected EV / LTM EBITDA", lambda x: f"{mx(x.get('comps_lo'))} – {mx(x.get('comps_hi'))}"), ("exit multiple", lambda x: mx(x.get("exit_mid")))])
     d = c["deck"]; L += ["", "## Deck", ""]
     L += [f"Analyses: precision {f(d.get('precision'))}, recall {f(d.get('recall'))}; missing {', '.join(d.get('missing', [])) or 'none'}; extra {', '.join(d.get('extra', [])) or 'none'}." if "recall" in d else d.get("status", "")]
     lt = c["letter"]; L += ["", "## Opinion letter", ""]
