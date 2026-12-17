@@ -460,7 +460,11 @@ def build_pages(d, co, terms, val, date):
             d.table(s, rows, 0.5, 1.5, 8.8, [4, 1.6, 1.3, 1.3, 1.3, 1.3], 9, bold_rows=sr + ((1,) if top else ()), shade_rows=sr, rowh=0.3)
         d.table(s, [["Implied value per share", ""], ["Selected EV / LTM EBITDA", f"{mult(g('comps_lo'))} – {mult(g('comps_hi'))}"], [f"{t['ticker']} LTM EBITDA ($mm)", mmf(g("h_ebitda_ltm"))],
                     ["Implied value per share", f"{money(R['comps']['low'])} – {money(R['comps']['high'])}"], ["Offer price", money(offer)]], 9.6, 1.5, 3.3, [2.2, 1.6], 10, bold_rows=(3,), rowh=0.4)
-        d.notes(s, thin + ["Enterprise value = equity value (share price × shares outstanding) plus debt, noncontrolling interests and preferred, less cash. Market data as of " + co["as_of"] + "; balance sheets and LTM results from each company's latest SEC filings.",
+        anchor = ([f"Selected range {b['comps']}. With the peers' multiples alone ({mult(ccell({0: pm_case}, 0, 'comps_lo'))} – {mult(ccell({0: pm_case}, 0, 'comps_hi'))}) the implied value per share would be "
+                   f"{money(pm_case['ranges']['comps']['low'])} – {money(pm_case['ranges']['comps']['high'])}."] if pm_case and b["comps"].startswith("anchored") else [])
+        sotp = ([f"Sum of the parts: {t['name']}'s equity-method investments ({mmf(g('eq_inv'))} $mm carrying value) are added to equity value, and their income is excluded from the LTM EBITDA the multiples apply to."]
+                if isinstance((C.get("eq_inv") or {}).get("value"), (int, float)) else [])
+        d.notes(s, thin + anchor + sotp + ["Enterprise value = equity value (share price × shares outstanding) plus debt, noncontrolling interests and preferred, less cash and equity-method investments. Market data as of " + co["as_of"] + "; balance sheets and LTM results from each company's latest SEC filings.",
                     "No company used in this analysis is identical to the Company. Multiples above the NM threshold or with negative denominators are shown as NM and excluded."], 6.1)
 
     def p_dcf():
@@ -479,7 +483,8 @@ def build_pages(d, co, terms, val, date):
                 f"Discount rates of {pct(g('wacc') - g('wacc_step'))} to {pct(g('wacc') + g('wacc_step'))}, based on a weighted average cost of capital of {pct(g('wacc'))} (see appendix).",
                 f"Terminal value by perpetuity growth rates of {pct(g('g_mid') - g('g_step'))} to {pct(g('g_mid') + g('g_step'))}, and by exit multiples of {mult(g('exit_mid') - g('exit_step'))} to {mult(g('exit_mid') + g('exit_step'))} terminal-year EBITDA (selected public companies median {mult(g('comps_median_ebitda'))}; {t['ticker']} at the unaffected price {mult(g('tgt_ev_ltm_ebitda_unaff'))} LTM EBITDA).",
                 f"Reverse DCF: at the midpoint WACC, the unaffected price implies {pct(g('rdcf_g'))} perpetuity growth or a {mult(g('rdcf_x'))} exit multiple on the same cash flows.",
-                f"Enterprise value less net debt, noncontrolling interests and preferred stock ({mmf(-g('net_adj'))} $mm), divided by {g('shares'):,.1f} million shares."], 10)
+                f"Enterprise value less net debt, noncontrolling interests and preferred stock" + (" plus equity-method investments at carrying value" if "eq_inv" in C else "")
+                + f" ({mmf(-g('net_adj'))} $mm), divided by {g('shares'):,.1f} million shares."], 10)
 
     def p_sens():
         s = d.slide("Discounted Cash Flow Analysis — Sensitivity", "sensitivity", "Implied value per share at various WACC and terminal value assumptions")
@@ -552,7 +557,8 @@ def build_pages(d, co, terms, val, date):
                 f"Equity risk premium: {b['erp']}.", f"Cost of debt: {b['kd']}."], 10, False, st["text"]["muted"])
 
     # the judgment calls: each EBITDA definition the data supports, and each discount-rate input, each its own recalculated workbook
-    allc = val.get("cases") or {}; ecases = {k: v for k, v in allc.items() if "+" not in k}; wks = [k for k in allc if "+" in k]
+    allc = val.get("cases") or {}; ecases = {k: v for k, v in allc.items() if "+" not in k}; wks = [k for k in allc if "+" in k and k.split("+")[1] != "peer_multiples"]
+    pm_case = next((v for k, v in allc.items() if k.endswith("+peer_multiples")), None)
     def crng(CC, k, a): return f"{money(CC[k]['ranges'][a]['low'])} – {money(CC[k]['ranges'][a]['high'])}"
     def ccell(CC, k, c): return (CC[k]["cells"].get(c) or {}).get("value")
     def beta(x): return f"{x:.2f}" if isinstance(x, (int, float)) else "–"

@@ -90,6 +90,17 @@ Other conventions the builder applies (not machine-checked):
   credit. If LTM interest expense is more than 25% of debt, a data warning says the debt figure is likely incomplete.
 - **Data warnings:** the fetch stage collects warnings (`company.json["warnings"]`, the target's and each peer's); the model shows
   them in red on the Cover tab, writes them to `valuation.json["data_warnings"]` and flags them, and the backtest scorecard lists them.
+- **Anchoring to the target's own multiple:** when the target's EV / LTM EBITDA at the unaffected price is more than 15% below the
+  peers' 25th percentile or above their 75th (the same test as the peer-mismatch flag), the peers are not priced like the target
+  (a shrinking business, a conglomerate discount, a scarcity premium). The selected trading range then runs from the target's own
+  multiple to the midpoint between it and the nearest peer quartile, and the DCF and LBO exit multiple is the midpoint of that range.
+  Inside the band nothing changes. The `+peer_multiples` case rebuilds the model with the peers alone, so the comps page and the
+  backtest scorecard show what the anchor moved. Fewer than three peer multiples keeps the older median +/-15% rule.
+- **Sum of the parts (equity-method stakes):** XBRL `EquityMethodInvestments` (carrying value) and `IncomeLossFromEquityMethodInvestments`
+  are read for the target and every peer. The stake is added to equity value beside cash, at carrying value (a blue input to replace
+  with a market value of the investee), and its income is kept out of the EBITDA the multiples apply to: management's Adjusted EBITDA
+  is taken to include it (reconciliations start from net income), EBIT-based EBITDA to exclude it; a 1/0 input on Assumptions says
+  which, so a reviewer can flip it. Peers' carrying values come out of their enterprise values, so the multiples compare like with like.
 - **Reverse DCF:** under the DCF value, the DCF tab solves for the perpetuity growth rate and exit multiple the unaffected price implies on the same projected cash flows and midpoint WACC (`rdcf_g`, `rdcf_x` in `valuation.json`). The book's DCF page and the far-from-market flag quote them.
 - **WACC:** CAPM cost of equity with the peer median **unlevered beta** (Hamada), relevered at a target debt-to-capitalization; risk-free rate is the 10-year Treasury.
 - **Size premium:** the cost of equity adds the published CRSP decile size premium (Kroll, grouped deciles as of Dec 31, 2025) for

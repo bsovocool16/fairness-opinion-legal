@@ -88,9 +88,49 @@ WACC_CASES = {"own_beta": "the target's own adjusted unlevered beta instead of t
               "combined": "all three discount-rate changes together"}
 WACC_KEYS = ("own_beta", "long_rf", "erp_high")
 
+# Trading-multiple judgment call, built only when the base case anchors its multiples to the target's own (see anchor_multiples()):
+# the same model with the peers' interquartile range and median alone, so a reviewer sees what the anchor moved.
+MULT_CASES = {"peer_multiples": "trading multiples from the peers alone (not anchored to the target's own trading multiple)"}
+
 def case_label(case):
     e, _, w = case.partition("+")
+    if w in MULT_CASES: return CASES[e] + f"; {MULT_CASES[w]}"
     return CASES[e] + (f"; WACC with {WACC_CASES[w]}" if w else "")
+
+# Equity-method (unconsolidated) investments: a stake in a business the target does not control, such as a 29% interest in a
+# leasing company. Its earnings are not the target's operations, so a sum of the parts values it separately: the operating
+# business on EBITDA without the stake's income, the stake added to equity value beside cash. Fixed rules:
+#   - the stake at its balance-sheet carrying value (EquityMethodInvestments), a judgment input to replace with a market value
+#     of the investee where one exists;
+#   - XBRL operating income (EBIT) is taken to exclude equity-method income, the usual presentation; management's Adjusted
+#     EBITDA is taken to include it, because its reconciliation starts from net income, which does. Both are a 1/0 input on the
+#     Assumptions tab, so a reviewer who reads the reconciliation can flip them;
+#   - peers get the same treatment: their carrying values come out of enterprise value, since their EBITDA is EBIT-based.
+def equity_stake(co, case):
+    t = co["target"]; v = t["balance"].get("equity_investments") or 0
+    if v <= 0: return None
+    inc = t["ltm"]["values"].get("equity_income") or 0
+    return {"value": v, "income": inc, "in_ebitda": 1 if case == "management" else 0}
+
+def peer_ev(p):
+    """A peer's enterprise value: equity value plus debt, NCI and preferred, less cash and its equity-method investments (valued apart from EBITDA)."""
+    b = p["balance"]; return (p["price"]["last"] * p["shares_out_mm"] + b["debt"] - b["cash"] + (b.get("nci") or 0) + (b.get("preferred") or 0)
+                             - (b.get("equity_investments") or 0))
+
+# Anchoring to the target's own trading multiple. When the target trades outside the band the peers set (more than 15% below
+# their 25th percentile or above their 75th: the same test as the reviewer flag in sanity()), the market is telling us the peers
+# are not priced like the target: a shrinking business, a conglomerate discount, a scarcity premium. An advisor then selects a
+# range that brackets the target's own multiple rather than the peers'. The rule, fixed before any deal was rerun:
+#   selected range = from the target's own EV / LTM EBITDA to the midpoint between it and the nearest edge of the peers'
+#   interquartile range (equal weight on how the market prices the target and how it prices the peers); exit multiple (DCF and
+#   LBO) = the midpoint of that range. Inside the band, nothing changes: peer quartiles and the peer median.
+ANCHOR_BAND = (0.85, 1.15)
+def anchor_multiples(own, q1, q3):
+    """(low, high, exit) when the target's own multiple is outside the peers' band, else None."""
+    if not own or q1 is None or q3 is None: return None
+    if q1 * ANCHOR_BAND[0] <= own <= q3 * ANCHOR_BAND[1]: return None
+    edge = q1 if own < q1 else q3; a, b = sorted((own, (own + edge) / 2))
+    return a, b, (a + b) / 2
 
 def available_wacc_cases(co):
     out = []
@@ -198,16 +238,16 @@ def defaults(co, terms, case="reported"):
     ebitda_m = [ebitda_of(r, case) / r["revenue"] for r in last3 if r.get("ebit") is not None]
     avg_m = sum(ebitda_m) / len(ebitda_m) if ebitda_m else 0.15
     ltm_m = ebitda_of(LV, case) / LV["revenue"] if LV.get("revenue") and LV.get("ebit") is not None else None
+    stake = equity_stake(co, case); stake_inc = stake["income"] * stake["in_ebitda"] if stake else 0
     if case == "management":
-        ltm_m = t["management"]["ltm_adj_ebitda"]["value"] / LV["revenue"]; rising = True   # history carries no add-backs beyond SBC; hold the LTM margin
+        ltm_m = (t["management"]["ltm_adj_ebitda"]["value"] - stake_inc) / LV["revenue"]; rising = True   # history carries no add-backs beyond SBC; hold the LTM margin
     else: rising = ltm_m is not None and len(ebitda_m) >= 2 and ltm_m >= ebitda_m[-1] >= avg_m
     margin = r2(ltm_m if rising else avg_m, 0.0025)
     da = r2(avg("da") or 0.03, 0.0025); capex = r2(avg("capex") or da, 0.0025)
     nwc = r2((A[-1]["nwc"] / A[-1]["revenue"]) if A[-1].get("nwc") is not None else 0.10, 0.0025)
     peers = co["peers"]; mults, dcaps, betas = [], [], []
     for p in peers:
-        v = p["ltm"]["values"]; eb = ebitda_of(v, case) or 0; mcap = p["price"]["last"] * p["shares_out_mm"]
-        ev = mcap + p["balance"]["debt"] - p["balance"]["cash"] + (p["balance"].get("nci") or 0) + (p["balance"].get("preferred") or 0)
+        v = p["ltm"]["values"]; eb = ebitda_of(v, case) or 0; mcap = p["price"]["last"] * p["shares_out_mm"]; ev = peer_ev(p)
         if eb > 0 and 0 < ev / eb < 50: mults.append(ev / eb)
         dcaps.append(p["balance"]["debt"] / (p["balance"]["debt"] + mcap))
         if p["price"].get("beta_adj"): betas.append(p["price"]["beta_adj"])
@@ -217,18 +257,27 @@ def defaults(co, terms, case="reported"):
     hist1 = [x[1] for x in (t["price"].get("history_1y") or []) if x[1]]
     # Fewer than three meaningful peer multiples cannot carry quartiles: bracket the median by +/-15%. With none at all, anchor on
     # the target's own multiple at the unaffected price (or 10.0x when that is not meaningful either) and say so in the basis.
-    own = None; b = t["balance"]; eb_t = ebitda_of(LV, case) if case != "management" else t["management"]["ltm_adj_ebitda"]["value"]
+    own = None; b = t["balance"]; eb_t = (ebitda_of(LV, case) if case != "management" else t["management"]["ltm_adj_ebitda"]["value"])
+    if eb_t is not None: eb_t -= stake_inc
     if eb_t and eb_t > 0 and terms.get("unaffected_price"):
-        ev_t = float(terms["unaffected_price"]) * t["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (0 if nci_after(t, case) else (b.get("nci") or 0)) + (b.get("preferred") or 0)
+        ev_t = (float(terms["unaffected_price"]) * t["shares_out_mm"] + (b.get("debt") or 0) - (b.get("cash") or 0) + (0 if nci_after(t, case) else (b.get("nci") or 0)) + (b.get("preferred") or 0)
+                - (stake["value"] if stake else 0))
         own = ev_t / eb_t if 0 < ev_t / eb_t < 50 else None
     med = statistics.median(mults) if mults else (own or 10.0)
     lo, hi = (pctile(mults, 0.25), pctile(mults, 0.75)) if len(mults) >= 3 else (med * 0.85, med * 1.15)
-    nm = len(mults)
-    comps_basis = ("peer 25th-75th percentile EV / LTM EBITDA, rounded to 0.5x" if nm >= 3 else
+    nm = len(mults); exit_m = med
+    anc = anchor_multiples(own, lo, hi) if nm >= 3 and "peer_multiples" not in w else None
+    if anc:
+        q1, q3 = lo, hi; lo, hi, exit_m = anc
+    comps_basis = (f"anchored to {t['name']}'s own EV / LTM EBITDA of {own:.1f}x at the unaffected price, which is outside the peers' band "
+                   f"({q1:.1f}x-{q3:.1f}x interquartile, less 15% / plus 15%): from the target's own multiple to the midpoint between it and the nearest peer quartile, rounded to 0.5x"
+                   if anc else
+                   "peer 25th-75th percentile EV / LTM EBITDA, rounded to 0.5x" + (" (peers alone: judgment case; the base case anchors to the target's own multiple)" if "peer_multiples" in w else "") if nm >= 3 else
                    f"only {nm} peer(s) with a meaningful EV / LTM EBITDA multiple: the peer median +/-15%, rounded to 0.5x; judgment input, name peers with --peers" if nm else
                    ("no peer has a meaningful EV / LTM EBITDA multiple: the target's own multiple at the unaffected price +/-15%, rounded to 0.5x; judgment input, name peers with --peers" if own else
                     "no meaningful peer or target multiple: an illustrative 10.0x +/-15%, rounded to 0.5x; judgment input, name peers with --peers"))
-    exit_basis = ("peer median EV / LTM EBITDA, rounded to 0.5x" if nm else
+    exit_basis = ("midpoint of the selected trading range (anchored to the target's own multiple), rounded to 0.5x" if anc else
+                  "peer median EV / LTM EBITDA, rounded to 0.5x" if nm else
                   "the target's own EV / LTM EBITDA at the unaffected price, rounded to 0.5x (no meaningful peer multiple)" if own else "illustrative 10.0x (no meaningful peer or target multiple)")
     rf = co["market"]["risk_free"].get("rate") or 0.0425; rf_src = co["market"]["risk_free"]
     lr = co["market"].get("long_rate") or {}
@@ -247,14 +296,15 @@ def defaults(co, terms, case="reported"):
     return {"growth": growth, "margin": [margin] * N_PROJ, "da": [da] * N_PROJ, "capex": [capex] * N_PROJ, "nwc": [nwc] * N_PROJ, "tax": [0.25] * N_PROJ,
             "rf": rf, "rf_source": rf_src.get("source", "") + (f", {rf_src.get('date')}" if rf_src.get("date") else ""), "erp": 0.065 if "erp_high" in w else 0.055, "size": 0.0 if "no_size" in w else size_premium(co, terms.get("unaffected_price"))[0],
             "beta_src": 2 if ("own_beta" in w or not peers) else 1, "debt_beta": 0.30, "hy_lev": 3.0, "wacc_case": wacc, "kd": round(kd, 4), "credit": cr, "tax_marginal": 0.25, "dcap": r2(statistics.median(dcaps), 0.05) if dcaps else 0.2,
-            "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(med, 0.5), "exit_step": 1.0, "midyear": 1,
+            "wacc_step": 0.005, "g_mid": g_term, "g_step": 0.005, "exit_mid": r2(exit_m, 0.5), "exit_step": 1.0, "midyear": 1,
             "comps_lo": r2(lo, 0.5), "comps_hi": max(r2(hi, 0.5), r2(lo, 0.5) + 0.5), "nm_cap": 50.0,
             "prec_lo": r2(plo, 0.5) if pm else None, "prec_hi": max(r2(phi, 0.5), r2(plo, 0.5) + 0.5) if pm else None, "n_prec": len(pm),
             "px_med1y": round(statistics.median(hist1), 4) if hist1 else None, "prem_lo": 0.25, "prem_hi": 0.45,
-            "lbo_lev": 5.0, "lbo_rate": r2(rf + 0.04, 0.0025), "lbo_exit": r2(med, 0.5), "irr_lo": 0.20, "irr_hi": 0.25, "lbo_fees": 0.02, "hold": N_PROJ,
+            "lbo_lev": 5.0, "lbo_rate": r2(rf + 0.04, 0.0025), "lbo_exit": r2(exit_m, 0.5), "anchored": bool(anc), "own_mult": own, "stake": stake, "irr_lo": 0.20, "irr_hi": 0.25, "lbo_fees": 0.02, "hold": N_PROJ,
             "basis": {"growth": (f"year 1: LTM revenue to {anchor[1]} plus the remaining {anchor[2]:.2f} of the year at the year-2 rate; then " if anchor else "")
                                 + f"3-year revenue CAGR {cagr:.1%} (capped -5% to 15%), fading to terminal growth + 1.0% by year {N_PROJ}",
-                      "margin": (f"management LTM Adjusted EBITDA margin {ltm_m:.1%}, held flat (earnings release; the history carries no add-backs beyond SBC)" if case == "management" else
+                      "margin": (f"management LTM Adjusted EBITDA margin {ltm_m:.1%}, held flat (earnings release; the history carries no add-backs beyond SBC)"
+                                 + ("; less equity-method income, valued separately" if stake_inc else "") if case == "management" else
                                  f"LTM EBITDA margin {ltm_m:.1%}, held flat: margins have risen (3-year average {avg_m:.1%})" if rising else f"3-year average EBITDA margin {avg_m:.1%} ({'EBIT + D&A + SBC' if case == 'ex_sbc' else 'EBIT + D&A'} over revenue)"),
                       "case": CASES[case], "da": "3-year average D&A / revenue", "capex": "3-year average capex / revenue",
                       "nwc": "latest fiscal year NWC (current assets less cash, less current liabilities excluding debt) / revenue",
@@ -324,6 +374,15 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
         scalar("Noncontrolling interests", 0, "mm", "nci", f"not deducted: management's Adjusted EBITDA is already after the noncontrolling interests' share (its reconciliation subtracts their net income), so deducting their book value of {B.get('nci') or 0:,.1f} as well would count them twice")
     else: scalar("Noncontrolling interests", B.get("nci") or 0, "mm", "nci", f"balance sheet as of {B['as_of']}")
     scalar("Preferred stock", B.get("preferred") or 0, "mm", "pref", f"balance sheet as of {B['as_of']}")
+    SK = D.get("stake")
+    if SK:
+        s_ = (B.get("sources") or {}).get("equity_investments") or {}
+        scalar("Equity-method investments (valued separately)", round(SK["value"], 3), "mm", "eq_inv",
+               f"carrying value, balance sheet as of {B['as_of']} ({s_.get('tag', '')} {s_.get('form', '')}); sum of the parts: added to equity value, its income kept out of the EBITDA the multiples apply to; "
+               "judgment input: replace with a market value of the investee where one exists")
+        scalar("Equity-method income included in LTM EBITDA (1 = yes)", SK["in_ebitda"], "flag", "eq_in_ebitda",
+               "1 for management's Adjusted EBITDA (its reconciliation starts from net income, which includes it); 0 for EBIT + D&A (operating income usually excludes it); "
+               "check the reconciliation and set to match, so the stake is not counted twice")
     r += 1; asm.header(r, 2, 9, "Projection drivers (illustrative; not management projections)"); r += 1
     fy0 = A[-1]["fy"]
     asm.label(r, "Fiscal year", bold=True)
@@ -376,7 +435,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     r += 1; asm.header(r, 2, 9, "Leveraged buyout"); r += 1
     scalar("Total leverage, x LTM EBITDA", D["lbo_lev"], "x", "lbo_lev", D["basis"]["lbo"])
     scalar("Blended interest rate", D["lbo_rate"], "pct", "lbo_rate", "risk-free rate plus about 400 bp, judgment input")
-    scalar("Exit multiple, EV / EBITDA", D["lbo_exit"], "x", "lbo_exit", "peer median EV / LTM EBITDA, rounded to 0.5x")
+    scalar("Exit multiple, EV / EBITDA", D["lbo_exit"], "x", "lbo_exit", D["basis"]["exit"])
     scalar("Target IRR, low", D["irr_lo"], "pct", "irr_lo", "sponsor return threshold, judgment input")
     scalar("Target IRR, high", D["irr_hi"], "pct", "irr_hi", "sponsor return threshold, judgment input")
     scalar("Transaction fees and expenses, % of EV", D["lbo_fees"], "pct", "lbo_fees", "judgment input")
@@ -422,7 +481,14 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
         hs.ws.cell(row=hrows["other_adj"], column=C_LTM + 1, value="transformation, M&A, non-cash and other items management adds back; LTM only (not in XBRL)").font = Font(size=8, color=GREY)
         parts.append("other_adj")
     label = {"reported": "EBITDA", "ex_sbc": "EBITDA (not burdened by SBC)", "management": "Adjusted EBITDA (management basis)"}[case]
-    calc(label, "ebitda", lambda c: "=" + "+".join(f"{L(c)}{hrows[k]}" for k in parts), fmt="mm", italic=False, bold=True); hs.total(hrows["ebitda"], 3, C_LTM)
+    less_eq = lambda c: ""
+    if SK:
+        raw("Less: equity-method income, where included (valued separately)", "equity_income")
+        hs.ws.cell(row=hrows["equity_income"], column=C_LTM + 1).value = ((hs.ws.cell(row=hrows["equity_income"], column=C_LTM + 1).value or "")
+                                                                          + "  · deducted x the 1/0 input on Assumptions" + (" (LTM column only: the history is EBIT-based)" if case == "management" else ""))
+        less_eq = lambda c: (f"-{reg['eq_in_ebitda']}*{L(c)}{hrows['equity_income']}" if (case != "management" or c == C_LTM) else "")
+        label += ", excluding equity-method income"
+    calc(label, "ebitda", lambda c: "=" + "+".join(f"{L(c)}{hrows[k]}" for k in parts) + less_eq(c), fmt="mm", italic=False, bold=True); hs.total(hrows["ebitda"], 3, C_LTM)
     calc("% margin", "ebitda_m", lambda c: f"=IFERROR({L(c)}{hrows['ebitda']}/{L(c)}{hrows['revenue']},\"\")")
     calc("D&A % of revenue", "da_pct", lambda c: f"=IFERROR({L(c)}{hrows['da']}/{L(c)}{hrows['revenue']},\"\")")
     raw("Capital expenditures", "capex")
@@ -447,7 +513,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     # filled after Comps so it can link market cap and debt
     # ---------------- Comps ----------------
     cp = Tab(wb, "Comps", "Selected Public Companies Analysis", {"A": 2, "B": 36, "C": 9, **{L(c): 11 for c in range(4, 19)}}); tabs["Comps"] = cp
-    heads = ["Company", "Ticker", "Share price", "Shares (mm)", "Equity value", "Debt", "Cash", "NCI + pref.", "Enterprise value", "LTM revenue", "LTM EBIT", "LTM D&A", "LTM EBITDA",
+    heads = ["Company", "Ticker", "Share price", "Shares (mm)", "Equity value", "Debt", "Cash", "NCI + pref. less equity inv.", "Enterprise value", "LTM revenue", "LTM EBIT", "LTM D&A", "LTM EBITDA",
              "EV / LTM revenue", "EV / LTM EBITDA", "EV / LTM EBIT", "EBITDA margin"]
     cp.header(4, 2, 18)
     for i, h in enumerate(heads): c = cp.ws.cell(row=4, column=2 + i, value=h); c.alignment = Alignment(horizontal="center" if i else "left", wrap_text=True)
@@ -457,7 +523,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
         r = r0 + j; v = p["ltm"]["values"]; b = p["balance"]
         cp.ws.cell(row=r, column=2, value=p["name"]); cp.ws.cell(row=r, column=3, value=p["ticker"]).alignment = Alignment(horizontal="center")
         cp.put(r, 4, p["price"]["last"], "ps"); cp.put(r, 5, p["shares_out_mm"], "shares"); cp.put(r, 6, f"=D{r}*E{r}", "mm")
-        cp.put(r, 7, round(b["debt"], 3), "mm"); cp.put(r, 8, round(b["cash"], 3), "mm"); cp.put(r, 9, round((b.get("nci") or 0) + (b.get("preferred") or 0), 3), "mm")
+        cp.put(r, 7, round(b["debt"], 3), "mm"); cp.put(r, 8, round(b["cash"], 3), "mm"); cp.put(r, 9, round((b.get("nci") or 0) + (b.get("preferred") or 0) - (b.get("equity_investments") or 0), 3), "mm")
         cp.put(r, 10, f"=F{r}+G{r}-H{r}+I{r}", "mm"); cp.put(r, 11, round(v.get("revenue") or 0, 3), "mm"); cp.put(r, 12, round(v.get("ebit") or 0, 3), "mm"); cp.put(r, 13, round(v.get("da") or 0, 3), "mm")
         if case == "reported": cp.put(r, 14, f"=L{r}+M{r}", "mm")
         else: cp.put(r, 20, round(v.get("sbc") or 0, 3), "mm"); cp.put(r, 14, f"=L{r}+M{r}+T{r}", "mm")
@@ -478,7 +544,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     r += 1; cp.label(r, f"{t['name']} at the unaffected price (for reference; not in the statistics)", italic=True); rt = r
     cp.ws.cell(row=r, column=3, value=t["ticker"]).alignment = Alignment(horizontal="center")
     cp.put(r, 4, f"={reg['px_unaff']}", "ps"); cp.put(r, 5, f"={reg['shares']}", "shares"); cp.put(r, 6, f"=D{r}*E{r}", "mm"); cp.put(r, 7, f"={reg['debt']}", "mm"); cp.put(r, 8, f"={reg['cash']}", "mm")
-    cp.put(r, 9, f"={reg['nci']}+{reg['pref']}", "mm"); cp.put(r, 10, f"=F{r}+G{r}-H{r}+I{r}", "mm"); cp.put(r, 11, f"={reg['h_rev_ltm']}", "mm"); cp.put(r, 12, f"={reg['h_ebit_ltm']}", "mm")
+    cp.put(r, 9, f"={reg['nci']}+{reg['pref']}" + (f"-{reg['eq_inv']}" if SK else ""), "mm"); cp.put(r, 10, f"=F{r}+G{r}-H{r}+I{r}", "mm"); cp.put(r, 11, f"={reg['h_rev_ltm']}", "mm"); cp.put(r, 12, f"={reg['h_ebit_ltm']}", "mm")
     cp.put(r, 13, f"=Historicals!{L(C_LTM)}{hrows['da']}", "mm"); cp.put(r, 14, f"={reg['h_ebitda_ltm']}", "mm")
     for c, den in ((15, "K"), (16, "N"), (17, "L")): cp.put(r, c, f"=IFERROR(J{r}/{den}{r},\"NM\")", "x")
     cp.put(r, 18, f"=IFERROR(N{r}/K{r},\"\")", "pct")
@@ -488,7 +554,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     cp.label(r, "Target LTM EBITDA", indent=1); cp.put(r, 4, f"={reg['h_ebitda_ltm']}", "mm"); cp.put(r, 5, f"={reg['h_ebitda_ltm']}", "mm"); re_ = r; r += 1
     cp.label(r, "Implied enterprise value", indent=1); cp.put(r, 4, f"=D{rm}*D{re_}", "mm"); cp.put(r, 5, f"=E{rm}*E{re_}", "mm"); rev_ = r; r += 1
     # net adjustments are defined on the DCF tab; filled once that address exists
-    cp.label(r, "Less: net debt, NCI and preferred", indent=1); radj = r; r += 1
+    cp.label(r, "Less: net debt, NCI and preferred" + ("; plus equity-method investments" if SK else ""), indent=1); radj = r; r += 1
     cp.label(r, "Implied equity value", indent=1); cp.put(r, 4, f"=D{rev_}+D{radj}", "mm"); cp.put(r, 5, f"=E{rev_}+E{radj}", "mm"); req = r; cp.total(r, 4, 5); r += 1
     cp.label(r, "Implied value per share", bold=True); reg["comps_ps_lo"] = cp.put(r, 4, f"=D{req}/{reg['shares']}", "ps", bold=True); reg["comps_ps_hi"] = cp.put(r, 5, f"=E{req}/{reg['shares']}", "ps", bold=True)
     reg.update({"comps_median_ebitda": cp.a(srow["Median"], 16), "comps_q1_ebitda": cp.a(srow["25th percentile"], 16), "comps_q3_ebitda": cp.a(srow["75th percentile"], 16),
@@ -621,6 +687,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
     dc.ws.cell(row=r - 1, column=5).number_format = FMT["pct"]
     r += 1
     rd = two("Less: total debt", f"=-{reg['debt']}", f"=-{reg['debt']}", "mm"); rc = two("Plus: cash and short-term investments", f"={reg['cash']}", f"={reg['cash']}", "mm")
+    if SK: two("Plus: equity-method investments (sum of the parts)", f"={reg['eq_inv']}", f"={reg['eq_inv']}", "mm", note="carrying value (Assumptions); its income is kept out of EBITDA")
     rnci = two("Less: noncontrolling interests and preferred", f"=-({reg['nci']}+{reg['pref']})", f"=-({reg['nci']}+{reg['pref']})", "mm")
     radj_d = two("Net adjustments", f"=SUM(D{rd}:D{rnci})", f"=SUM(E{rd}:E{rnci})", "mm", bold=True); dc.total(radj_d, 4, 5); reg["net_adj"] = dc.a(radj_d, 4)
     req_d = two("Equity value", f"=D{rev}+D{radj_d}", f"=E{rev}+E{radj_d}", "mm", "equity", bold=True)
@@ -721,7 +788,7 @@ def build(co, terms, out, case="reported", fname="model.xlsx"):
         pr.label(r, "Selected transaction value / LTM EBITDA", c=3); pr.put(r, 5, f"={reg['prec_lo']}", "x"); pr.put(r, 6, f"={reg['prec_hi']}", "x"); rm_ = r; r += 1
         pr.label(r, f"{t['name']} LTM EBITDA", c=3); pr.put(r, 5, f"={reg['h_ebitda_ltm']}", "mm"); pr.put(r, 6, f"={reg['h_ebitda_ltm']}", "mm"); re2 = r; r += 1
         pr.label(r, "Implied enterprise value", c=3); pr.put(r, 5, f"=E{rm_}*E{re2}", "mm"); pr.put(r, 6, f"=F{rm_}*F{re2}", "mm"); rv2 = r; r += 1
-        pr.label(r, "Less: net debt, NCI and preferred", c=3); pr.put(r, 5, f"={reg['net_adj']}", "mm"); pr.put(r, 6, f"={reg['net_adj']}", "mm"); ra2 = r; r += 1
+        pr.label(r, "Less: net debt, NCI and preferred" + ("; plus equity-method investments" if SK else ""), c=3); pr.put(r, 5, f"={reg['net_adj']}", "mm"); pr.put(r, 6, f"={reg['net_adj']}", "mm"); ra2 = r; r += 1
         pr.label(r, "Implied equity value", c=3); pr.put(r, 5, f"=E{rv2}+E{ra2}", "mm"); pr.put(r, 6, f"=F{rv2}+F{ra2}", "mm"); rq2 = r; pr.total(r, 5, 6); r += 1
         pr.label(r, "Implied value per share", c=3, bold=True); reg["prec_ps_lo"] = pr.put(r, 5, f"=E{rq2}/{reg['shares']}", "ps", bold=True); reg["prec_ps_hi"] = pr.put(r, 6, f"=F{rq2}/{reg['shares']}", "ps", bold=True); r += 2
         pr.ws.cell(row=r, column=2, value=f"Deals: {co.get('precedent_basis', '')}. Transaction value = price per share x cover-page shares + debt - cash + NCI and preferred, from the target's last balance sheet filed before the announcement. "
@@ -937,7 +1004,7 @@ def evaluate(model, reg, co, D, out, log=print):
     for f in flags: log(f"flag: {f}")
     return doc
 
-CASE_CELLS = ("size", "prec_lo", "prec_hi", "prec_median", "fp_mult_lo", "fp_mult_hi", "fp_ke", "beta_u", "beta_l", "ke", "rf", "erp", "kd", "kd_book", "credit_lev", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
+CASE_CELLS = ("eq_inv", "eq_in_ebitda", "size", "prec_lo", "prec_hi", "prec_median", "fp_mult_lo", "fp_mult_hi", "fp_ke", "beta_u", "beta_l", "ke", "rf", "erp", "kd", "kd_book", "credit_lev", "dcf_years", "row_rev", "h_ebitda_ltm", "wacc", "comps_lo", "comps_hi", "exit_mid", "tgt_ev_ltm_ebitda_unaff", "comps_median_ebitda", "row_ebitda", "row_ufcf", "offer_ev_ebitda")
 def case_summary(doc, case):
     return {"label": case_label(case), "ranges": doc["ranges"], "flags": doc["flags"], "errors": doc["errors"], "model": doc["model"], "model_values": doc["model_values"],
             "cells": {k: doc["cells"][k] for k in CASE_CELLS if k in doc["cells"]}}
@@ -964,6 +1031,11 @@ def run(company_json, terms_json, out, log=print, cases=True):
     top = available_cases(co)[-1]
     for wcase in available_wacc_cases(co):
         case = f"{top}+{wcase}"; cdir = Path(out) / "cases" / case; log(f"case {case}: {case_label(case)}")
+        cp_, creg, cD = build(co, terms, cdir, case=case)
+        cdoc = evaluate(cp_, creg, co, cD, cdir, log=lambda m: log(f"  {m}"))
+        doc["cases"][case] = case_summary(cdoc, case)
+    if D.get("anchored"):          # what the anchor to the target's own multiple moved: the same top case with the peers' multiples alone
+        case = f"{top}+peer_multiples"; cdir = Path(out) / "cases" / case; log(f"case {case}: {case_label(case)}")
         cp_, creg, cD = build(co, terms, cdir, case=case)
         cdoc = evaluate(cp_, creg, co, cD, cdir, log=lambda m: log(f"  {m}"))
         doc["cases"][case] = case_summary(cdoc, case)

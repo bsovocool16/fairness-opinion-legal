@@ -34,6 +34,7 @@ TAGS = {  # priority order; the series is merged across tags by period, earlier 
     "tax": ["IncomeTaxExpenseBenefit"],
     "net_income": ["NetIncomeLoss", "ProfitLoss"],
     "sbc": ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
+    "equity_income": ["IncomeLossFromEquityMethodInvestments"],      # share of unconsolidated affiliates' earnings; valued separately (sum of the parts)
 }
 INSTANT = {
     "cash": ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash"],
@@ -47,6 +48,7 @@ INSTANT = {
     "nci": ["MinorityInterest"],
     "equity_parent": ["StockholdersEquity"],
     "preferred": ["PreferredStockValue"],
+    "equity_investments": ["EquityMethodInvestments", "InvestmentsInAffiliatesSubsidiariesAssociatesAndJointVentures"],
     "assets_current": ["AssetsCurrent"],
     "liabilities_current": ["LiabilitiesCurrent"],
 }
@@ -141,7 +143,7 @@ def financials(facts, years=5):
     else:
         debt = sum(bs.get(k) or 0 for k in ("debt_noncurrent", "debt_current", "st_borrowings")); basis = "noncurrent + current portion + short-term borrowings"
     balance = {"as_of": bs_date, "cash": (bs.get("cash") or 0) + (bs.get("st_investments") or 0), "debt": debt, "debt_basis": basis,
-               "nci": bs.get("nci") or 0, "preferred": bs.get("preferred") or 0, "equity_parent": bs.get("equity_parent"), "sources": bss,
+               "nci": bs.get("nci") or 0, "preferred": bs.get("preferred") or 0, "equity_investments": bs.get("equity_investments") or 0, "equity_parent": bs.get("equity_parent"), "sources": bss,
                "notes": [] if bs.get("cash") is not None else ["no cash tag found; cash set to 0"]}
     return hist, {"values": L, "sources": Ls}, balance
 
